@@ -12,6 +12,7 @@ const CASES: Case[] = [
   ["gitlab", { object_kind: "push" }, { "x-gitlab-event": "Push Hook" }],
   ["bitbucket", {}, { "x-event-key": "repo:push", "x-hook-uuid": "abc123" }],
   ["sentry", { action: "created", data: { issue: { title: "E", level: "error" } } }, { "sentry-hook-resource": "issue" }],
+  ["pulseward", { event: "issue.new_issue", severity: "error", title: "New issue WEB-1: TypeError" }, { "x-pulseward-event": "issue.new_issue" }],
   ["linear", { action: "create", type: "Issue", data: {} }, { "linear-event": "Issue" }],
   ["vercel", { type: "deployment.error", payload: {} }, { "x-vercel-signature": "abc" }],
   ["circleci", { type: "workflow-completed" }, { "circleci-event-type": "workflow-completed" }],

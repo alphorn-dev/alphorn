@@ -23,6 +23,7 @@ import { netlifySource } from "./netlify";
 import { opsgenieSource } from "./opsgenie";
 import { overseerrSource } from "./overseerr";
 import { paddleSource } from "./paddle";
+import { pulsewardSource } from "./pulseward";
 import { pagerdutySource } from "./pagerduty";
 import { railwaySource } from "./railway";
 import { sentrySource } from "./sentry";
@@ -43,6 +44,7 @@ export const SOURCES: AutoSource[] = [
   gitlabSource,
   bitbucketSource,
   sentrySource,
+  pulsewardSource,
   linearSource,
   vercelSource,
   circleciSource,
