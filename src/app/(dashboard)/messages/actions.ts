@@ -285,7 +285,7 @@ export async function sendTestMessage(
   messageText: string,
   priority?: number | null,
   tags?: string[],
-) {
+): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
   const { orgId } = await requireAdminOrOwner();
   // Same caps as messages received on a webhook (src/lib/webhook-extract).
   ({ title, messageText, priority, tags } = testMessageSchema.parse({ title, messageText, priority, tags }));
@@ -294,12 +294,19 @@ export async function sendTestMessage(
     where: { id: webhookId, organizationId: orgId, enabled: true, deletedAt: null },
     include: { channels: { include: { channel: true } } },
   });
-  if (!webhook) throw new Error("Webhook not found");
+  if (!webhook) return { ok: false, error: "Webhook not found" };
 
   // A UI test message is a real message: it is stored and delivered, so it
   // counts against the quota like one received on the webhook.
   const quota = await checkMessageQuotaForSubscription(orgId, await getOrCreateSubscription(orgId));
-  if (!quota.allowed) throw new Error("Message quota exceeded for this billing period");
+  // Expected outcomes are returned, not thrown: React masks thrown action
+  // messages in production and Next reports them as request errors.
+  if (!quota.allowed) {
+    return {
+      ok: false,
+      error: `Your organization has used all ${quota.limit.toLocaleString("en-US")} messages for this billing period. Upgrade your plan or buy a message pack in Billing to send more.`,
+    };
+  }
 
   const normalizedTags = tags?.filter(Boolean) ?? [];
   const payload = { title, message: messageText, _source: "ui" };
@@ -319,7 +326,7 @@ export async function sendTestMessage(
       evaluateFilter(filterMessage, wc.filter as FilterDefinition | null),
   );
   if (enabledChannels.length === 0) {
-    throw new Error("No enabled channels matched for this webhook");
+    return { ok: false, error: "No enabled channels matched for this webhook" };
   }
 
   const { messageId } = await persistMessageAndEnqueueDeliveries({
@@ -333,7 +340,7 @@ export async function sendTestMessage(
   });
 
   revalidatePath("/messages");
-  return messageId;
+  return { ok: true, messageId };
 }
 
 export async function getDashboardStats() {

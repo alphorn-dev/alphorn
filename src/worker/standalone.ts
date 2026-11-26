@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/node";
 import { logger } from "@/lib/logger";
 import { configureEgressProxy } from "@/lib/http/egress";
 import { APP_VERSION } from "@/lib/version";
+import { scrubBreadcrumb, scrubSpan } from "@/lib/sentry-scrub";
 import { startWorker } from "./index";
 import { stopQueue } from "@/lib/queue";
 import { startSecretEncryption } from "@/lib/crypto/encrypt-existing";
@@ -12,6 +13,8 @@ if (process.env.SENTRY_DSN) {
     tracesSampleRate: parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE || "0.1"),
     environment: process.env.SENTRY_ENVIRONMENT || "production",
     release: APP_VERSION,
+    beforeBreadcrumb: scrubBreadcrumb,
+    beforeSendSpan: scrubSpan,
   });
 }
 

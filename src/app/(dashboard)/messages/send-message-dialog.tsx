@@ -89,7 +89,11 @@ export function SendMessageDialog({
     setSending(true);
     try {
       const prio = priority ? parseInt(priority, 10) : null;
-      const messageId = await sendTestMessage(webhookId, title, message, prio, tags);
+      const result = await sendTestMessage(webhookId, title, message, prio, tags);
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
       toast.success("Message sent");
       setOpen(false);
       setTitle("");
@@ -98,7 +102,7 @@ export function SendMessageDialog({
       setTagInput("");
       setTags([]);
       setWebhookId(webhook?.id ?? "");
-      router.push(`/messages/${messageId}`);
+      router.push(`/messages/${result.messageId}`);
     } catch (err) {
       showError(err, "Failed to send");
     } finally {

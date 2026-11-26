@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
 import { APP_VERSION } from "@/lib/version";
+import { scrubBreadcrumb, scrubSpan } from "@/lib/sentry-scrub";
 
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
@@ -12,6 +13,8 @@ export async function register() {
       ),
       environment: process.env.SENTRY_ENVIRONMENT || "production",
       release: APP_VERSION,
+      beforeBreadcrumb: scrubBreadcrumb,
+      beforeSendSpan: scrubSpan,
     });
   }
 
