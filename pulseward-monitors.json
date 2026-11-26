@@ -1,0 +1,27 @@
+{
+  "format": "pulseward-uptime",
+  "version": 1,
+  "monitors": [
+    { "name": "Alphorn", "type": "group" },
+    { "name": "App (app.alphorn.dev)", "type": "http", "group": "Alphorn", "tags": ["alphorn"], "interval": 60, "timeout": 10, "retries": 1,
+      "config": { "url": "https://app.alphorn.dev/sign-in", "followRedirects": true, "keyword": "Alphorn", "warnDays": 14 } },
+    { "name": "App health (/api/health)", "type": "http", "group": "Alphorn", "tags": ["alphorn"], "interval": 60, "timeout": 10, "retries": 1,
+      "config": { "url": "https://app.alphorn.dev/api/health", "jsonPath": "status", "jsonOp": "==", "jsonExpected": "ok", "maxResponseMs": 2000, "warnDays": 14 } },
+    { "name": "Website (alphorn.dev)", "type": "http", "group": "Alphorn", "tags": ["alphorn"], "interval": 60, "timeout": 10, "retries": 1,
+      "config": { "url": "https://alphorn.dev/", "followRedirects": true, "keyword": "Alphorn", "warnDays": 14 } },
+    { "name": "Docs (docs.alphorn.dev)", "type": "http", "group": "Alphorn", "tags": ["alphorn"], "interval": 300, "timeout": 10, "retries": 1,
+      "config": { "url": "https://docs.alphorn.dev/", "followRedirects": true, "keyword": "Alphorn", "warnDays": 14 } },
+    { "name": "DNS alphorn.dev (A)", "type": "dns", "group": "Alphorn", "tags": ["alphorn"], "interval": 300, "timeout": 10, "retries": 1,
+      "config": { "host": "alphorn.dev", "recordType": "A" } },
+    { "name": "DNS alphorn.dev (MX)", "type": "dns", "group": "Alphorn", "tags": ["alphorn"], "interval": 300, "timeout": 10, "retries": 1,
+      "config": { "host": "alphorn.dev", "recordType": "MX" } },
+    { "name": "DNS app.alphorn.dev (A)", "type": "dns", "group": "Alphorn", "tags": ["alphorn"], "interval": 300, "timeout": 10, "retries": 1,
+      "config": { "host": "app.alphorn.dev", "recordType": "A" } },
+    { "name": "DNS docs.alphorn.dev (A)", "type": "dns", "group": "Alphorn", "tags": ["alphorn"], "interval": 300, "timeout": 10, "retries": 1,
+      "config": { "host": "docs.alphorn.dev", "recordType": "A" } },
+    { "name": "Worker: delivery sweep", "type": "heartbeat", "group": "Alphorn", "tags": ["alphorn"],
+      "config": { "interval": 60, "graceSeconds": 300 } },
+    { "name": "Worker: retention sweep", "type": "heartbeat", "group": "Alphorn", "tags": ["alphorn"],
+      "config": { "interval": 3600, "graceSeconds": 900 } }
+  ]
+}

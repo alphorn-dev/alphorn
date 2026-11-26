@@ -9,10 +9,20 @@ import { hasSecondFactor, REAUTH_MS } from "@/lib/auth/second-factor";
 import { APIError } from "better-auth/api";
 import { hasLiveSubscription } from "@/lib/billing/subscription";
 import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
+import { requestContext, security } from "@/lib/security";
 import {
   validateEmailChangeRequest,
   type EmailChangeValidationResult,
 } from "./email-change-validation";
+
+async function reportRateLimited(userId: string, limiter: string): Promise<void> {
+  void security.rateLimited({ userId, limiter, ...(await requestContext()) });
+}
+
+/** A wrong password on a re-confirmation is a failed credential check (brute force detection). */
+async function reportWrongPassword(user: { id: string; email: string }, reason: string): Promise<void> {
+  void security.loginFailed({ userId: user.id, email: user.email, reason, ...(await requestContext()) });
+}
 
 export type RequestEmailChangeResult =
   | { ok: true }
@@ -29,6 +39,7 @@ export async function requestEmailChange(
     await enforceRateLimit(`app:requestEmailChange:${session.user.id}`, 5, 60_000);
   } catch (err) {
     if (err instanceof RateLimitError) {
+      void reportRateLimited(session.user.id, "app:requestEmailChange");
       return { ok: false, reason: "rate_limited", retryAfterSec: Math.ceil(err.retryAfterMs / 1000) };
     }
     throw err;
@@ -40,7 +51,10 @@ export async function requestEmailChange(
     currentPassword,
     newEmail,
   );
-  if (!validation.ok) return validation;
+  if (!validation.ok) {
+    if (validation.reason === "invalid_password") void reportWrongPassword(session.user, "email_change");
+    return validation;
+  }
 
   await auth.api.changeEmail({
     headers: await headers(),
@@ -63,6 +77,7 @@ export async function confirmPasswordForPasskey(password: string): Promise<Confi
     await enforceRateLimit(`app:confirmPassword:${session.user.id}`, 5, 60_000);
   } catch (err) {
     if (err instanceof RateLimitError) {
+      void reportRateLimited(session.user.id, "app:confirmPassword");
       return { ok: false, reason: "rate_limited", retryAfterSec: Math.ceil(err.retryAfterMs / 1000) };
     }
     throw err;
@@ -71,7 +86,10 @@ export async function confirmPasswordForPasskey(password: string): Promise<Confi
   try {
     await auth.api.verifyPassword({ headers: await headers(), body: { password: String(password) } });
   } catch (err) {
-    if (err instanceof APIError) return { ok: false, reason: "invalid_password" };
+    if (err instanceof APIError) {
+      void reportWrongPassword(session.user, "passkey_reauth");
+      return { ok: false, reason: "invalid_password" };
+    }
     throw err;
   }
 
@@ -98,6 +116,7 @@ export async function deleteAccount(password?: string): Promise<DeleteAccountRes
     await enforceRateLimit(`app:deleteAccount:${userId}`, 5, 60_000);
   } catch (err) {
     if (err instanceof RateLimitError) {
+      void reportRateLimited(userId, "app:deleteAccount");
       return { ok: false, reason: "rate_limited", retryAfterSec: Math.ceil(err.retryAfterMs / 1000) };
     }
     throw err;
@@ -107,7 +126,10 @@ export async function deleteAccount(password?: string): Promise<DeleteAccountRes
     try {
       await auth.api.verifyPassword({ headers: await headers(), body: { password: String(password ?? "") } });
     } catch (err) {
-      if (err instanceof APIError) return { ok: false, reason: "invalid_password" };
+      if (err instanceof APIError) {
+        void reportWrongPassword(session.user, "delete_account");
+        return { ok: false, reason: "invalid_password" };
+      }
       throw err;
     }
   }

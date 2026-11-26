@@ -12,6 +12,7 @@ import { oidcProviderId, sessionSatisfies2FA } from "./two-factor-policy";
 import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
+import { reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
 import { effectivePlan } from "../billing/subscription";
@@ -331,6 +332,7 @@ export const auth = betterAuth({
             };
           }
         },
+        after: async (session, ctx) => reportSignIn(session.userId, ctx),
       },
     },
     user: {
@@ -343,11 +345,15 @@ export const auth = betterAuth({
             });
           }
         },
+        after: async (user, ctx) => reportSignUp(user, ctx),
       },
     },
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      // Pulseward block lists and detection rules (./security-hooks.ts); inert without a key.
+      await securityBefore(ctx);
+
       // Pending sessions, passkey names, wrong-code limit (./second-factor-hooks.ts).
       await secondFactorBefore(ctx);
 
@@ -390,7 +396,10 @@ export const auth = betterAuth({
     }),
     // Marks a session verified, resets the wrong-code count, signs out other sessions when a
     // factor is removed (./second-factor-hooks.ts).
-    after: createAuthMiddleware(secondFactorAfter),
+    after: createAuthMiddleware(async (ctx) => {
+      await secondFactorAfter(ctx);
+      await securityAfter(ctx);
+    }),
   },
   plugins: [
     organization({

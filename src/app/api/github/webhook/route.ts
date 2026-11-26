@@ -5,6 +5,8 @@ import { githubAppConfig, verifyGithubSignature } from "@/lib/github/app";
 import { isRelevantGithubEvent } from "@/lib/github/events";
 import { ingestWebhook } from "@/lib/ingest";
 import { logger as rootLogger } from "@/lib/logger";
+import { requestInfo } from "@pulseward/security/next";
+import { security } from "@/lib/security";
 import { getCachedWebhook } from "@/lib/webhook-cache";
 import {
   getWebhookBodyLimit,
@@ -51,6 +53,7 @@ export async function POST(req: Request) {
 
   if (!verifyGithubSignature(rawBody, req.headers.get("x-hub-signature-256"), config.webhookSecret)) {
     logger.info("Invalid signature");
+    void security.webhookSignatureInvalid({ ...requestInfo(req, security.clientIp, security.country), source: "github", reason: "invalid" });
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 

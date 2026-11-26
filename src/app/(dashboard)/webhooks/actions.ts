@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
+import { reportAdminAction } from "@/lib/security";
 import { getOrgLimits } from "@/lib/billing/subscription";
 import { assertWebhookLimit } from "@/lib/webhook-limit";
 import { GITHUB_EVENT_IDS } from "@/lib/github/events";
@@ -272,7 +273,7 @@ export async function updateWebhook(
 }
 
 export async function deleteWebhook(id: string) {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const existing = await prisma.webhook.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -290,11 +291,12 @@ export async function deleteWebhook(id: string) {
       data: { deletedAt: new Date(), enabled: false },
     }),
   ]);
+  void reportAdminAction(session.user.id, "webhook.delete", `webhook:${id}`);
   revalidatePath("/webhooks");
 }
 
 export async function regenerateApiKey(id: string) {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const existing = await prisma.webhook.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -307,13 +309,14 @@ export async function regenerateApiKey(id: string) {
     data: { apiKeyHash: hashApiKey(apiKey), apiKeyPrefix: apiKeyPrefix(apiKey) },
   });
 
+  void reportAdminAction(session.user.id, "webhook.api_key.regenerate", `webhook:${id}`);
   revalidatePath("/webhooks");
   // Plaintext returned once; only the hash is persisted.
   return apiKey;
 }
 
 export async function updateWebhookRequireAuth(id: string, requireAuth: boolean) {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const existing = await prisma.webhook.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -325,6 +328,12 @@ export async function updateWebhookRequireAuth(id: string, requireAuth: boolean)
     data: { requireAuth },
   });
 
+  void reportAdminAction(
+    session.user.id,
+    requireAuth ? "webhook.require_auth.enable" : "webhook.require_auth.disable",
+    `webhook:${id}`,
+    requireAuth ? "medium" : "high",
+  );
   revalidatePath("/webhooks");
 }
 
@@ -385,7 +394,7 @@ export async function toggleWebhookChannel(
 }
 
 export async function regeneratePublicId(id: string) {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const existing = await prisma.webhook.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -397,6 +406,7 @@ export async function regeneratePublicId(id: string) {
     data: { publicId: generatePublicId() },
   });
 
+  void reportAdminAction(session.user.id, "webhook.public_id.regenerate", `webhook:${id}`);
   revalidatePath("/webhooks");
   return webhook.publicId;
 }

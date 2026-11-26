@@ -1,4 +1,5 @@
 import { cache } from "react";
+import * as Sentry from "@sentry/nextjs";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from ".";
@@ -102,6 +103,9 @@ export const getSession = cache(async () => {
     session.session.activeOrganizationId ?? null,
     satisfies2FA,
   );
+  // Request-scoped (isolation scope). Ids only, no email.
+  Sentry.setUser({ id: session.user.id });
+  Sentry.setTag("org_id", resolvedOrgId ?? "none");
 
   if (resolvedOrgId === session.session.activeOrganizationId) return session;
   return {
@@ -109,6 +113,12 @@ export const getSession = cache(async () => {
     session: { ...session.session, activeOrganizationId: resolvedOrgId },
   };
 });
+
+/** A signed-in user refused by a permission check (counts toward authorization probing). */
+async function reportDenied(userId: string, permission: string): Promise<void> {
+  const { security, requestContext } = await import("../security");
+  void security.accessDenied({ userId, permission, ...(await requestContext()) });
+}
 
 export const requireSession = cache(async () => {
   const session = await getSession();
@@ -129,6 +139,7 @@ export const requireSession = cache(async () => {
         select: { requireTwoFactor: true },
       });
       if (settings?.requireTwoFactor) {
+        void reportDenied(session.user.id, "project:require_2fa");
         throw new Error("Two-factor authentication is required for this project");
       }
     }
@@ -166,6 +177,7 @@ export async function requireAdminOrOwner() {
   const { session, orgId } = await requireOrgSession();
   const role = await getMemberRole();
   if (!role || !["owner", "admin"].includes(role)) {
+    void reportDenied(session.user.id, "project:admin");
     throw new Error("Permission denied");
   }
   return { session, orgId, role };

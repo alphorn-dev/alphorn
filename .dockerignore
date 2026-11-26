@@ -22,6 +22,7 @@ coverage
 
 # Build artifacts (regenerated inside the image)
 worker.mjs
+otel.mjs
 tsconfig.tsbuildinfo
 
 # Logs

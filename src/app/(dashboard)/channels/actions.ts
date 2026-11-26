@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
+import { reportAdminAction } from "@/lib/security";
 import { getOrgLimits } from "@/lib/billing/subscription";
 import { getChannel } from "@/channels";
 import { generateChannelId, generatePublicId } from "@/lib/api-key";
@@ -188,7 +189,7 @@ export async function updateChannel(
 }
 
 export async function deleteChannel(id: string) {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const existing = await prisma.channel.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -205,6 +206,7 @@ export async function deleteChannel(id: string) {
       data: { deletedAt: new Date(), enabled: false },
     }),
   ]);
+  void reportAdminAction(session.user.id, "channel.delete", `channel:${id}`);
   revalidatePath("/channels");
   revalidatePath("/webhooks");
 }
@@ -257,7 +259,7 @@ export async function getSseConnectionCount(channelId: string): Promise<number> 
  * streams get no further messages (they are keyed by the publicId, see connection-registry).
  */
 export async function regenerateChannelPublicId(channelId: string): Promise<string> {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const existing = await prisma.channel.findFirst({
     where: { id: channelId, organizationId: orgId, type: "sse", deletedAt: null },
@@ -270,6 +272,7 @@ export async function regenerateChannelPublicId(channelId: string): Promise<stri
     data: { publicId: generatePublicId() },
     select: { publicId: true },
   });
+  void reportAdminAction(session.user.id, "channel.public_id.regenerate", `channel:${channelId}`);
   revalidatePath(`/channels/${channelId}/edit`);
   return channel.publicId;
 }

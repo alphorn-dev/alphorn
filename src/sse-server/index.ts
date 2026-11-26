@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import pino from "pino";
+import * as Sentry from "@sentry/node";
 import { prisma } from "../lib/db";
 import {
   addConnection,
@@ -21,6 +22,14 @@ const logger = pino({
     },
   }),
 });
+
+if (process.env.SENTRY_DSN) {
+  Sentry.init({
+    dsn: process.env.SENTRY_DSN,
+    environment: process.env.SENTRY_ENVIRONMENT || "production",
+    release: process.env.APP_VERSION,
+  });
+}
 
 const PORT = parseInt(process.env.SSE_PORT || "4000", 10);
 const INTERNAL_SECRET = process.env.SSE_INTERNAL_SECRET;
@@ -157,6 +166,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 const server = createServer((req, res) => {
   handle(req, res).catch((err) => {
     logger.error({ err }, "SSE request failed");
+    Sentry.captureException(err);
     if (!res.headersSent) res.writeHead(500);
     res.end();
   });

@@ -4,5 +4,8 @@ allowBuilds:
   esbuild: true
   msw: false
   prisma: true
+  protobufjs: false
   sharp: true
   unrs-resolver: false
+minimumReleaseAgeExclude:
+  - '@pulseward/security@0.1.0'

@@ -22,6 +22,7 @@ describe("GET /api/health", () => {
     const res = await GET();
 
     expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({ status: "ok", version: "dev" });
     expect(mocks.queryRaw).toHaveBeenCalledOnce();
   });
@@ -33,10 +34,21 @@ describe("GET /api/health", () => {
     const res = await GET();
 
     expect(res.status).toBe(503);
-    await expect(res.json()).resolves.toEqual({
-      status: "error",
-      message: "database unreachable",
-      version: "dev",
-    });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    // No error details: the endpoint is public.
+    await expect(res.json()).resolves.toEqual({ status: "error", version: "dev" });
+  });
+
+  it("returns 503 after 2 s when the database hangs", async () => {
+    vi.useFakeTimers();
+    mocks.queryRaw.mockReturnValue(new Promise(() => {}));
+
+    const { GET } = await import("@/app/api/health/route");
+    const pending = GET();
+    await vi.advanceTimersByTimeAsync(2000);
+    const res = await pending;
+    vi.useRealTimers();
+
+    expect(res.status).toBe(503);
   });
 });

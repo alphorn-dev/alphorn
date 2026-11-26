@@ -42,3 +42,30 @@ export function scrubSpan<T extends { name: string; attributes: Record<string, u
   span.name = span.name.replace(/https?:\/\/\S+/g, (u) => String(urlOrigin(u)));
   return span;
 }
+
+// Same rule for OpenTelemetry spans (src/otel.ts), applied in a SpanProcessor's
+// onEnding. Outgoing (CLIENT) spans keep only the origin. Inbound spans keep
+// their path but lose the query string: Next.js records `http.target` with it,
+// and page URLs such as /reset-password?token=... carry secrets there.
+const SPAN_KIND_CLIENT = 2;
+
+interface WritableOtelSpan {
+  kind: number;
+  attributes: Record<string, unknown>;
+  setAttribute(key: string, value: string): unknown;
+}
+
+export function scrubOtelSpan(span: WritableOtelSpan): void {
+  const attrs = span.attributes;
+  const set = (key: string, fn: (v: unknown) => unknown) => {
+    if (key in attrs) span.setAttribute(key, String(fn(attrs[key])));
+  };
+  if (span.kind === SPAN_KIND_CLIENT) {
+    for (const key of FULL_URL_KEYS) set(key, urlOrigin);
+    for (const key of PARTIAL_URL_KEYS) set(key, () => "[Filtered]");
+    return;
+  }
+  const stripQuery = (v: unknown) => String(v).split("?")[0];
+  for (const key of [...FULL_URL_KEYS, "http.target"]) set(key, stripQuery);
+  set("url.query", () => "[Filtered]");
+}

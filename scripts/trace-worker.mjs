@@ -4,11 +4,17 @@
 import nft from "next/dist/compiled/@vercel/nft/index.js";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const root = process.cwd();
 const out = path.join(root, ".next/standalone");
 
-const { fileList } = await nft.nodeFileTrace(["worker.mjs"], { base: root });
+// otel.mjs registers this ESM hook by specifier string, which nft can't follow.
+const otelHook = path.relative(
+  root,
+  fileURLToPath(import.meta.resolve("@opentelemetry/instrumentation/hook.mjs")),
+);
+const { fileList } = await nft.nodeFileTrace(["worker.mjs", "otel.mjs", otelHook], { base: root });
 
 for (const rel of fileList) {
   const src = path.join(root, rel);

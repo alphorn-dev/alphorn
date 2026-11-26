@@ -5,6 +5,11 @@ import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { requireSession } from "@/lib/auth/server";
 import { randomBytes } from "crypto";
+import { requestContext, security } from "@/lib/security";
+
+async function reportInvalid(userId: string, reason: string): Promise<void> {
+  void security.tokenInvalid({ userId, reason: `invite_link:${reason}`, ...(await requestContext()) });
+}
 
 export async function acceptInviteLink(token: string) {
   const session = await requireSession();
@@ -14,9 +19,11 @@ export async function acceptInviteLink(token: string) {
   });
 
   if (!inviteLink || inviteLink.usedAt) {
+    void reportInvalid(session.user.id, "unknown_or_used");
     throw new Error("Invalid or already used invite link");
   }
   if (inviteLink.expiresAt < new Date()) {
+    void reportInvalid(session.user.id, "expired");
     throw new Error("Invite link has expired");
   }
   if (!["member", "admin"].includes(inviteLink.role)) {
@@ -34,6 +41,7 @@ export async function acceptInviteLink(token: string) {
     select: { id: true },
   });
   if (!creator) {
+    void reportInvalid(session.user.id, "creator_not_admin");
     throw new Error("Invite link is no longer valid");
   }
 

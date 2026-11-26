@@ -18,6 +18,8 @@ import {
   readBodyWithLimit,
 } from "@/lib/http/body-limit";
 import { logger } from "@/lib/logger";
+import { requestInfo } from "@pulseward/security/next";
+import { security } from "@/lib/security";
 
 const log = logger.child({ module: "paddle-webhook" });
 const PADDLE_WEBHOOK_BODY_LIMIT_BYTES = 256 * 1024;
@@ -45,6 +47,7 @@ export async function POST(request: Request) {
   const signature = request.headers.get("paddle-signature");
   if (!signature) {
     log.warn("Missing paddle-signature header");
+    void security.webhookSignatureInvalid({ ...requestInfo(request, security.clientIp, security.country), source: "paddle", reason: "missing" });
     return NextResponse.json({ error: "Missing signature" }, { status: 400 });
   }
 
@@ -70,6 +73,7 @@ export async function POST(request: Request) {
     event = await paddle.webhooks.unmarshal(rawBody, webhookSecret, signature);
   } catch (err) {
     log.warn({ err }, "Webhook signature verification failed");
+    void security.webhookSignatureInvalid({ ...requestInfo(request, security.clientIp, security.country), source: "paddle", reason: "invalid" });
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 

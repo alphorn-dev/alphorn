@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/db";
 import { requireAdminOrOwner } from "@/lib/auth/server";
+import { reportAdminAction } from "@/lib/security";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
@@ -132,6 +133,7 @@ export async function createInviteLink(role: string) {
     },
   });
 
+  void reportAdminAction(session.user.id, "invite_link.create", `organization:${orgId}`);
   revalidatePath("/settings");
 
   const baseUrl = process.env.BETTER_AUTH_URL || "http://localhost:3000";
@@ -207,7 +209,7 @@ export async function transferOwnership(memberId: string) {
 }
 
 export async function revokeInviteLink(id: string) {
-  const { orgId } = await requireAdminOrOwner();
+  const { session, orgId } = await requireAdminOrOwner();
 
   const link = await prisma.inviteLink.findFirst({
     where: { id, organizationId: orgId },
@@ -215,5 +217,6 @@ export async function revokeInviteLink(id: string) {
   if (!link) throw new Error("Invite link not found");
 
   await prisma.inviteLink.delete({ where: { id } });
+  void reportAdminAction(session.user.id, "invite_link.revoke", `organization:${orgId}`);
   revalidatePath("/settings");
 }

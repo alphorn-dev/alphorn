@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import * as Sentry from "@sentry/nextjs";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -63,6 +64,11 @@ export function AppSidebar() {
       setMemberRole(data?.role ?? null);
     });
   }, [session?.user?.id, activeOrganizationId]);
+
+  // Browser errors carry the user id (no email). Sign-out hard-reloads, which clears it.
+  useEffect(() => {
+    Sentry.setUser(session?.user?.id ? { id: session.user.id } : null);
+  }, [session?.user?.id]);
 
   const isAdminOrOwner = memberRole === "owner" || memberRole === "admin";
 

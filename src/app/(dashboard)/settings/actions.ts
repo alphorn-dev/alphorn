@@ -12,6 +12,7 @@ import { hasLiveSubscription } from "@/lib/billing/subscription";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
+import { reportAdminAction, requestContext, security } from "@/lib/security";
 
 export async function getOrgSettings() {
   const session = await requireSession();
@@ -105,6 +106,7 @@ export async function deleteProject() {
     select: { role: true },
   });
   if (member?.role !== "owner") {
+    void security.accessDenied({ userId: session.user.id, permission: "project:delete", ...(await requestContext()) });
     throw new Error("Only the owner can delete this project");
   }
 
@@ -115,6 +117,7 @@ export async function deleteProject() {
   }
 
   await prisma.organization.delete({ where: { id: orgId } });
+  void reportAdminAction(session.user.id, "project.delete", `organization:${orgId}`, "high");
 
   // Session.activeOrganizationId has no FK to Organization, so deletion leaves
   // a dangling reference. Point the session at another org the user belongs
@@ -137,6 +140,7 @@ export async function updateRequireTwoFactor(requireTwoFactor: boolean) {
     where: { organizationId: orgId, userId: session.user.id },
   });
   if (!callerMember || !["owner", "admin"].includes(callerMember.role)) {
+    void security.accessDenied({ userId: session.user.id, permission: "project:security_settings", ...(await requestContext()) });
     throw new Error("Only owners and admins can change security settings");
   }
 
@@ -160,5 +164,11 @@ export async function updateRequireTwoFactor(requireTwoFactor: boolean) {
     },
   });
 
+  void reportAdminAction(
+    session.user.id,
+    requireTwoFactor ? "project.require_2fa.enable" : "project.require_2fa.disable",
+    `organization:${orgId}`,
+    requireTwoFactor ? "medium" : "high",
+  );
   revalidatePath("/settings");
 }

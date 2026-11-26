@@ -190,7 +190,7 @@
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Invalid API key" } } }
       },
       "Disabled": {
-        "description": "The webhook is disabled.",
+        "description": "The webhook is disabled, or the sender's IP is on the instance's security block list (only when the Pulseward security SDK is configured; then the body is `{\"error\": \"Forbidden\"}`).",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Webhook is disabled" } } }
       },
       "NotFound": {
@@ -209,7 +209,7 @@
         }
       },
       "QuotaExceeded": {
-        "description": "Monthly message quota exceeded (hosted plans only). Do not retry until the quota resets.",
+        "description": "Monthly message quota exceeded (hosted plans only). Do not retry until the quota resets. With the Pulseward security SDK in enforce mode, also: too many invalid API keys from this IP; then a `Retry-After` header says when to retry.",
         "content": {
           "application/json": {
             "schema": {

@@ -10,7 +10,9 @@ import { startSecretEncryption } from "@/lib/crypto/encrypt-existing";
 if (process.env.SENTRY_DSN) {
   Sentry.init({
     dsn: process.env.SENTRY_DSN,
-    tracesSampleRate: parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE || "0.1"),
+    tracesSampleRate: process.env.SENTRY_TRACES_SAMPLE_RATE
+      ? parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE)
+      : undefined,
     environment: process.env.SENTRY_ENVIRONMENT || "production",
     release: APP_VERSION,
     beforeBreadcrumb: scrubBreadcrumb,

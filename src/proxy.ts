@@ -1,5 +1,25 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { securityProxy } from "@pulseward/security/next";
+import { security } from "@/lib/security";
+
+// Pulseward block lists and the hammering rule on API routes (inert without a key). Not on:
+// health checks (monitors), session keeping (useSession polls get-session; blocking it signs
+// out everyone behind a shared IP), SSE streams (long-lived, reconnect often), and webhooks
+// from Paddle/GitHub (many tenants behind few sender IPs). Scanner paths (/.env, /.git/, ...)
+// are reported on every path the matcher below lets through.
+const UNGUARDED_API = [
+  "/api/health",
+  "/api/sentry-config",
+  "/api/auth/get-session",
+  "/api/auth/sign-out",
+  "/api/stream/",
+  "/api/paddle/webhook",
+  "/api/github/webhook",
+];
+const guardApi = securityProxy(security, {
+  match: (p) => p.startsWith("/api/") && !UNGUARDED_API.some((u) => p.startsWith(u)),
+});
 
 const publicPaths = [
   "/sign-in",
@@ -35,7 +55,10 @@ function contentSecurityPolicy(nonce: string): string {
   ].join("; ");
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
+  const denied = await guardApi(request);
+  if (denied) return denied;
+
   const { pathname } = request.nextUrl;
 
   if (!publicPaths.some((p) => pathname.startsWith(p))) {

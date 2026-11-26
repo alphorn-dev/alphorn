@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { MAX_DELIVERY_AGE_MS, MAX_RETRIES } from "./deliver";
 import { logger as rootLogger } from "@/lib/logger";
+import { heartbeat } from "@/lib/heartbeat";
 
 const logger = rootLogger.child({ component: "worker", task: "sweep" });
 
@@ -28,8 +29,11 @@ export function startSweep() {
       await recoverStuckProcessing();
       await recoverLostFailedDeliveries();
       await expireUndeliveredDeliveries();
+      // Every worker instance pings: the monitor stays up while at least one worker runs.
+      void heartbeat(process.env.HEARTBEAT_SWEEP_URL, "success");
     } catch (err) {
       logger.error({ err }, "Sweep failed");
+      void heartbeat(process.env.HEARTBEAT_SWEEP_URL, "fail", "Sweep failed");
     }
   }, SWEEP_INTERVAL_MS);
 

@@ -3,6 +3,7 @@ import { isBillingEnabled } from "@/lib/billing/paddle";
 import { getPlanLimits } from "@/lib/billing/plans";
 import { limitsForSubscription } from "@/lib/billing/subscription";
 import { logger } from "@/lib/logger";
+import { heartbeat } from "@/lib/heartbeat";
 
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const DELETE_BATCH_SIZE = 1000;
@@ -39,6 +40,7 @@ export function startRetentionSweep() {
   logger.info({ component: "retention" }, "Starting retention sweep");
 
   async function sweep() {
+    void heartbeat(process.env.HEARTBEAT_RETENTION_URL, "start");
     try {
       // SaaS mode: sweep per-org based on plan retention
       const orgs = await prisma.organization.findMany({
@@ -99,8 +101,10 @@ export function startRetentionSweep() {
       const counterCutoff = new Date();
       counterCutoff.setDate(counterCutoff.getDate() - 62);
       await prisma.usageCounter.deleteMany({ where: { hour: { lt: counterCutoff } } });
+      void heartbeat(process.env.HEARTBEAT_RETENTION_URL, "success");
     } catch (err) {
       logger.error({ component: "retention", err }, "Retention sweep failed");
+      void heartbeat(process.env.HEARTBEAT_RETENTION_URL, "fail", "Retention sweep failed");
     }
   }
 
