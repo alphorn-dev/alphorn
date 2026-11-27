@@ -36,11 +36,21 @@ done
 sed -i.bak -E "s#(\"version\": \")[0-9]+\.[0-9]+\.[0-9]+#\1$version#" deploy/dokploy/alphorn/meta.json
 rm deploy/dokploy/alphorn/meta.json.bak
 
+# Release notes: the Unreleased entries become this version's section, which
+# the Docker workflow publishes as the GitHub release body.
+awk '/^## \[Unreleased\]$/ {f=1; next} /^## \[/ {f=0} f && NF {n++} END {exit n == 0}' CHANGELOG.md || {
+  git checkout -- $image_files deploy/dokploy/alphorn/meta.json
+  echo "CHANGELOG.md has no Unreleased entries. Add release notes first." >&2
+  exit 1
+}
+awk -v h="## [$version] - $(date +%Y-%m-%d)" '{print} /^## \[Unreleased\]$/ {print ""; print h}' CHANGELOG.md > CHANGELOG.md.tmp
+mv CHANGELOG.md.tmp CHANGELOG.md
+
 git --no-pager diff --stat
 printf "Commit, tag %s and push to origin? [y/N] " "$tag"
 read -r answer
 if [ "$answer" != "y" ]; then
-  git checkout -- $image_files deploy/dokploy/alphorn/meta.json
+  git checkout -- $image_files deploy/dokploy/alphorn/meta.json CHANGELOG.md
   echo "Aborted, changes reverted."
   exit 1
 fi

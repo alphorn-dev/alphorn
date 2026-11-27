@@ -82,8 +82,16 @@ jobs:
           short-description: Self-hostable notification router. Webhooks in, readable alerts to 20+ channels.
           enable-url-completion: true
 
+      # Release body: this version's CHANGELOG.md section (written by
+      # `pnpm release`), followed by GitHub's generated PR list and compare link.
+      - name: Extract release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          awk -v h="## [${GITHUB_REF_NAME#v}]" 'index($0, h) == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > release-notes.md
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           generate_release_notes: true
