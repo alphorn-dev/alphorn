@@ -8,4 +8,4 @@ allowBuilds:
   sharp: true
   unrs-resolver: false
 minimumReleaseAgeExclude:
-  - '@pulseward/security@0.1.0'
+  - '@pulseward/security'
