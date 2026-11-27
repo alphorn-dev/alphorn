@@ -191,7 +191,14 @@ export async function assertSignInAllowed(userId: string, ctx: Ctx | null | unde
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
   const { ip, country } = ctx ? requestFields(ctx) : { ip: undefined, country: undefined };
   const d = await security.check({ ip, country, userId, email: user?.email, rules: [] });
-  if (!d.allowed) throw new APIError("FORBIDDEN", { message: "Too many attempts. Try again later." });
+  // The user already proved who they are, so naming the block reveals nothing. The code makes the
+  // OAuth callback redirect to the sign-in page (onAPIError.errorURL) instead of failing raw.
+  if (!d.allowed) {
+    throw new APIError("FORBIDDEN", {
+      code: "SIGN_IN_BLOCKED",
+      message: "Sign-in is not allowed for this account. Contact your administrator.",
+    });
+  }
 }
 
 const SESSION_COOKIES = ["better-auth.session_token", "better-auth.session_data", "better-auth.dont_remember"].flatMap(

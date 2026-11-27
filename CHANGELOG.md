@@ -18,4 +18,5 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 ### Security
 
 - Credentials in outgoing URLs (channel webhooks with tokens in the path or query) are stripped before they reach error reports and traces.
+- **Clear message for blocked accounts**: a user blocked in Pulseward now sees "Sign-in is not allowed for this account" on the sign-in page instead of a misleading "Too many attempts". Social and OIDC sign-ins that fail (a blocked account, or sign-ups disabled) return to the sign-in page with that message instead of showing a bare error.
 - **Pulseward account actions take effect** (with the security SDK configured): a blocked account is signed out on its next request and cannot sign in again with any method (password, passkey, social, OIDC), and "Require new sign-in" ends the account's current sessions once.

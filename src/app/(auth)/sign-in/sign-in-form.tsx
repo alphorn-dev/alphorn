@@ -59,6 +59,14 @@ const providerIcons: Record<string, (props: React.SVGProps<SVGSVGElement>) => Re
   microsoft: MicrosoftIcon,
 };
 
+// OAuth callback failures redirect here with ?error=CODE (onAPIError.errorURL in src/lib/auth).
+// Fixed texts only: error_description comes from the URL, so anyone could put text on this page.
+const OAUTH_ERRORS: Record<string, string> = {
+  SIGN_IN_BLOCKED: "Sign-in is not allowed for this account. Contact your administrator.",
+  SIGNUP_DISABLED: "Sign-ups are disabled. Ask an administrator for an invitation.",
+  signup_disabled: "Sign-ups are disabled. Ask an administrator for an invitation.",
+};
+
 export function SignInForm({
   providers,
   signupOpen,
@@ -70,6 +78,8 @@ export function SignInForm({
   const searchParams = useSearchParams();
   const redirectParam = searchParams.get("redirect");
   const redirectTo = redirectParam ? sanitizeRedirect(redirectParam) : null;
+  const errorParam = searchParams.get("error");
+  const oauthError = errorParam ? (OAUTH_ERRORS[errorParam] ?? "Sign-in failed. Please try again.") : null;
   // Every sign-in that isn't a passkey passes /verify-2fa: it asks for the second factor if the
   // account has one, and forwards straight to the target otherwise.
   const afterFirstFactor = `/verify-2fa?redirect=${encodeURIComponent(redirectTo || "/")}`;
@@ -145,6 +155,14 @@ export function SignInForm({
         <CardDescription>
           Enter your credentials to access your account
         </CardDescription>
+        {oauthError && (
+          <p
+            role="alert"
+            className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            {oauthError}
+          </p>
+        )}
       </CardHeader>
       {providers.length > 0 && (
         <CardContent className="space-y-4">

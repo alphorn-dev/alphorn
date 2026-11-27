@@ -289,6 +289,8 @@ export const auth = betterAuth({
       trustedProviders: ["github", "google"],
     },
   },
+  // OAuth callback failures land on the sign-in page (?error=CODE) instead of Better Auth's error page.
+  onAPIError: { errorURL: "/sign-in" },
   socialProviders: {
     ...(process.env.GITHUB_CLIENT_ID && {
       github: {
@@ -343,6 +345,7 @@ export const auth = betterAuth({
         before: async (user) => {
           if (!(await canCreateUser(user.email))) {
             throw new APIError("FORBIDDEN", {
+              code: "SIGNUP_DISABLED",
               message: "Sign-ups are disabled. Ask an administrator for an invitation.",
             });
           }

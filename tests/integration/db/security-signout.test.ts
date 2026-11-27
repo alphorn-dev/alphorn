@@ -60,7 +60,8 @@ describe("Pulseward account actions", () => {
     expect(await sessions(u.userId)).toBe(0);
 
     // Every sign-in method ends in a session, which is refused for a blocked account.
-    await expect(auth.api.signInEmail({ body: { email: u.email, password: PASSWORD }, headers: headers() })).rejects.toMatchObject({ statusCode: 403 });
+    // The code is what makes the OAuth callback redirect to /sign-in instead of failing raw.
+    await expect(auth.api.signInEmail({ body: { email: u.email, password: PASSWORD }, headers: headers() })).rejects.toMatchObject({ statusCode: 403, body: { code: "SIGN_IN_BLOCKED" } });
   });
 
   it("Require new sign-in ends sessions older than it once; a new sign-in passes", async () => {
