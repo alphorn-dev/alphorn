@@ -32,7 +32,7 @@ Self-hostable notification router. Receives webhooks, routes messages to 21+ cha
 
 ## Architecture
 
-- `src/proxy.ts` is used **instead of** `middleware.ts` for auth routing. Public paths and matcher exclusions are defined there.
+- `src/proxy.ts` is used **instead of** `middleware.ts` for auth routing. Public paths and matcher exclusions are defined there. It also runs the Pulseward security guard on API routes and pages (never `/n/`); a Pulseward account block or "Require new sign-in" deletes the user's sessions there (`signedInUser`/`signOutUser` in `src/lib/auth/security-hooks.ts`, which also checks every new session in `assertSignInAllowed`).
 - `src/channels/`: plugin-based channel registry. Each channel is two files: `<name>.ts` implements `ChannelHandler` (Zod config schema + `send()`) and is registered in `registry.ts`; `<name>.meta.ts` holds client-safe metadata and is registered in `meta.ts`. **A new channel needs both.**
 - **Channel error contract**: `send()` must `throw` on failure so pg-boss retries the job; never swallow errors and return success. Throw `PermanentChannelError` (`src/channels/errors.ts`) for *permanent* failures (invalid config, 4xx auth) to short-circuit retries; plain errors are treated as *transient* (5xx, timeouts). Use `throwIfNotOk()` for HTTP responses.
 - `src/worker/`: background delivery worker. Runs separately via `MODE=worker` or together with web (`MODE=all`).

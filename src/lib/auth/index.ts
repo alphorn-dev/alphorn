@@ -12,7 +12,7 @@ import { oidcProviderId, sessionSatisfies2FA } from "./two-factor-policy";
 import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
-import { reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
+import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
 import { effectivePlan } from "../billing/subscription";
@@ -321,6 +321,8 @@ export const auth = betterAuth({
         // as a recent sign-in, and through the OIDC IdP also for project 2FA requirements
         // (two-factor-policy.ts). Bound to this session, not the user.
         before: async (session, ctx) => {
+          // Pulseward block list, for every sign-in method (./security-hooks.ts).
+          await assertSignInAllowed(session.userId, ctx);
           if (ctx?.path === PASSKEY_SIGN_IN_PATH) {
             return { data: { ...session, secondFactorAt: new Date() } };
           }

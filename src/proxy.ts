@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
+import { signedInUser, signOutUser } from "@/lib/auth/security-hooks";
 
-// Pulseward block lists and the hammering rule on API routes (inert without a key). Not on:
+// Pulseward block lists and the hammering rule on API routes and pages (inert without a key); a
+// blocked account or "Require new sign-in" in Pulseward signs the user out (signOutUser). Not on:
 // health checks (monitors), session keeping (useSession polls get-session; blocking it signs
 // out everyone behind a shared IP), SSE streams (long-lived, reconnect often), and webhooks
 // from Paddle/GitHub (many tenants behind few sender IPs), Better Auth's reset link (the token
@@ -19,8 +21,11 @@ const UNGUARDED_API = [
   "/api/paddle/webhook",
   "/api/github/webhook",
 ];
-const guardApi = securityProxy(security, {
-  match: (p) => p.startsWith("/api/") && !UNGUARDED_API.some((u) => p.startsWith(u)),
+const guardApp = securityProxy(security, {
+  // Pages too, so a blocked user browsing is signed out; never the public webhook receiver (/n/).
+  match: (p) => (p.startsWith("/api/") ? !UNGUARDED_API.some((u) => p.startsWith(u)) : !p.startsWith("/n/")),
+  user: (request) => signedInUser(request as NextRequest),
+  signOut: (request, user) => signOutUser(request as NextRequest, user),
 });
 
 const publicPaths = [
@@ -58,7 +63,7 @@ function contentSecurityPolicy(nonce: string): string {
 }
 
 export async function proxy(request: NextRequest) {
-  const denied = await guardApi(request);
+  const denied = await guardApp(request);
   if (denied) return denied;
 
   const { pathname } = request.nextUrl;

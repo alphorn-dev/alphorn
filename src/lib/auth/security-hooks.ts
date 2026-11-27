@@ -1,5 +1,6 @@
 import { APIError, type createAuthMiddleware } from "better-auth/api";
-import { clientCountry, clientIp } from "@pulseward/security/next";
+import { NextResponse, type NextRequest } from "next/server";
+import { clientCountry, clientIp, requestInfo } from "@pulseward/security/next";
 import type { LocalRule } from "@pulseward/security";
 import { prisma } from "../db";
 import { security } from "../security";
@@ -179,4 +180,55 @@ export async function reportSignIn(userId: string, ctx: Ctx | null | undefined):
 /** databaseHooks.user.create.after: every sign-up path (email, social, OIDC). */
 export function reportSignUp(user: { id: string; email: string }, ctx: Ctx | null | undefined): void {
   void security.signup({ ...(ctx ? requestFields(ctx) : {}), userId: user.id, email: user.email });
+}
+
+/**
+ * databaseHooks.session.create.before: every sign-in method (password, passkey, social, OIDC,
+ * email link) ends in a session, so the Pulseward block list is checked here with the user's id
+ * and email. Only the policy lists apply here (rules: []): the per-route rules run in securityBefore.
+ */
+export async function assertSignInAllowed(userId: string, ctx: Ctx | null | undefined): Promise<void> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  const { ip, country } = ctx ? requestFields(ctx) : { ip: undefined, country: undefined };
+  const d = await security.check({ ip, country, userId, email: user?.email, rules: [] });
+  if (!d.allowed) throw new APIError("FORBIDDEN", { message: "Too many attempts. Try again later." });
+}
+
+const SESSION_COOKIES = ["better-auth.session_token", "better-auth.session_data", "better-auth.dont_remember"].flatMap(
+  (n) => [n, `__Secure-${n}`],
+);
+
+/**
+ * The signed-in user for the proxy's guard (proxy.ts), so Pulseward's account actions reach live
+ * sessions. One session lookup, and only while the policy names an account at all.
+ */
+export async function signedInUser(request: NextRequest) {
+  const p = security.policy;
+  if (!p.blocklist.some((e) => e.kind === "account") && !p.stepUp.length) return null;
+  const raw = (request.cookies.get("__Secure-better-auth.session_token") ?? request.cookies.get("better-auth.session_token"))?.value;
+  if (!raw) return null;
+  // Better Auth's cookie is "<token>.<signature>"; the token alone finds the session.
+  const value = decodeURIComponent(raw);
+  const dot = value.lastIndexOf(".");
+  const token = dot > 0 ? value.slice(0, dot) : value;
+  const s = await prisma.session.findUnique({
+    where: { token },
+    select: { userId: true, createdAt: true, expiresAt: true, user: { select: { email: true } } },
+  });
+  if (!s || s.expiresAt <= new Date()) return null;
+  return { userId: s.userId, email: s.user.email, sessionCreatedAt: s.createdAt };
+}
+
+/** A blocked account, or "Require new sign-in" in Pulseward: end every session of the user. */
+export async function signOutUser(request: NextRequest, user: { userId?: string }): Promise<Response> {
+  if (user.userId) {
+    await prisma.session.deleteMany({ where: { userId: user.userId } });
+    void security.sessionRevoked({ ...requestInfo(request, security.clientIp, security.country), userId: user.userId, reason: "pulseward" });
+  }
+  const api = request.nextUrl.pathname.startsWith("/api/");
+  const res = api
+    ? NextResponse.json({ error: "Signed out" }, { status: 401 })
+    : NextResponse.redirect(new URL("/sign-in", request.url));
+  for (const name of SESSION_COOKIES) res.cookies.set(name, "", { path: "/", maxAge: 0, secure: name.startsWith("__Secure-") });
+  return res;
 }
