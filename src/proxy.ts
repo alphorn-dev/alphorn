@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
-import { signedInUser, signOutUser } from "@/lib/auth/security-hooks";
+import { auth } from "@/lib/auth";
+import { signOutUser } from "@/lib/auth/security-hooks";
 
 // Pulseward block lists and the hammering rule on API routes and pages (inert without a key); a
 // blocked account or "Require new sign-in" in Pulseward signs the user out (signOutUser). Not on:
@@ -22,11 +23,24 @@ const UNGUARDED_API = [
   "/api/github/webhook",
 ];
 const guardApp = securityProxy(security, {
-  // Pages too, so a blocked user browsing is signed out; never the public webhook receiver (/n/).
-  match: (p) => (p.startsWith("/api/") ? !UNGUARDED_API.some((u) => p.startsWith(u)) : !p.startsWith("/n/")),
-  user: (request) => signedInUser(request as NextRequest),
+  // Pages too, so a blocked user browsing is signed out; never public pages (the webhook receiver
+  // /n/, and invite/reset links whose token is in the path and would reach Pulseward as the route).
+  match: (p) => (p.startsWith("/api/") ? !UNGUARDED_API.some((u) => p.startsWith(u)) : !publicPaths.some((u) => p.startsWith(u))),
+  user: signedInUser,
   signOut: (request, user) => signOutUser(request as NextRequest, user),
 });
+
+/**
+ * The signed-in user for the guard, so Pulseward's account actions reach live sessions. Better
+ * Auth itself resolves the session (cookie name, signature, expiry), and only while the policy
+ * names an account at all: otherwise no lookup.
+ */
+async function signedInUser(request: Request) {
+  const p = security.policy;
+  if (!p.blocklist.some((e) => e.kind === "account") && !p.stepUp.length) return null;
+  const s = await auth.api.getSession({ headers: request.headers, query: { disableRefresh: true } });
+  return s && { userId: s.user.id, email: s.user.email, sessionCreatedAt: s.session.createdAt };
+}
 
 const publicPaths = [
   "/sign-in",

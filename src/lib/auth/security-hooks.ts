@@ -198,27 +198,6 @@ const SESSION_COOKIES = ["better-auth.session_token", "better-auth.session_data"
   (n) => [n, `__Secure-${n}`],
 );
 
-/**
- * The signed-in user for the proxy's guard (proxy.ts), so Pulseward's account actions reach live
- * sessions. One session lookup, and only while the policy names an account at all.
- */
-export async function signedInUser(request: NextRequest) {
-  const p = security.policy;
-  if (!p.blocklist.some((e) => e.kind === "account") && !p.stepUp.length) return null;
-  const raw = (request.cookies.get("__Secure-better-auth.session_token") ?? request.cookies.get("better-auth.session_token"))?.value;
-  if (!raw) return null;
-  // Better Auth's cookie is "<token>.<signature>"; the token alone finds the session.
-  const value = decodeURIComponent(raw);
-  const dot = value.lastIndexOf(".");
-  const token = dot > 0 ? value.slice(0, dot) : value;
-  const s = await prisma.session.findUnique({
-    where: { token },
-    select: { userId: true, createdAt: true, expiresAt: true, user: { select: { email: true } } },
-  });
-  if (!s || s.expiresAt <= new Date()) return null;
-  return { userId: s.userId, email: s.user.email, sessionCreatedAt: s.createdAt };
-}
-
 /** A blocked account, or "Require new sign-in" in Pulseward: end every session of the user. */
 export async function signOutUser(request: NextRequest, user: { userId?: string }): Promise<Response> {
   if (user.userId) {
@@ -228,7 +207,7 @@ export async function signOutUser(request: NextRequest, user: { userId?: string 
   const api = request.nextUrl.pathname.startsWith("/api/");
   const res = api
     ? NextResponse.json({ error: "Signed out" }, { status: 401 })
-    : NextResponse.redirect(new URL("/sign-in", request.url));
+    : NextResponse.redirect(new URL("/sign-in", request.url), 303); // 303: a server action POST follows it as GET
   for (const name of SESSION_COOKIES) res.cookies.set(name, "", { path: "/", maxAge: 0, secure: name.startsWith("__Secure-") });
   return res;
 }

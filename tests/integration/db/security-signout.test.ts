@@ -26,11 +26,17 @@ import { proxy } from "@/proxy";
 const PASSWORD = "correct-horse-battery-1";
 const headers = () => new Headers({ "x-forwarded-for": "203.0.113.5", "user-agent": "vitest" });
 
+/** Signs in and returns the signed session cookie Better Auth set ("<token>.<signature>"). */
+async function signIn(email: string): Promise<{ userId: string; cookie: string }> {
+  const { headers: h, response } = await auth.api.signInEmail({ body: { email, password: PASSWORD }, headers: headers(), returnHeaders: true });
+  const cookie = h.getSetCookie().find((c) => c.startsWith("better-auth.session_token="))!.split(";")[0];
+  return { userId: response.user.id, cookie };
+}
+
 async function signedIn() {
   const email = `u_${nanoid(8).toLowerCase()}@example.com`;
   await auth.api.signUpEmail({ body: { email, password: PASSWORD, name: "U" }, headers: headers() });
-  const { token, user } = await auth.api.signInEmail({ body: { email, password: PASSWORD }, headers: headers() });
-  return { email, userId: user.id, token: token! };
+  return { email, ...(await signIn(email)) };
 }
 
 async function setPolicy(p: Partial<typeof policy>) {
@@ -38,8 +44,7 @@ async function setPolicy(p: Partial<typeof policy>) {
   await security.refreshPolicy();
 }
 
-const page = (token: string) =>
-  new NextRequest("https://app.test/dashboard", { headers: { cookie: `better-auth.session_token=${token}.sig`, "x-forwarded-for": "203.0.113.5" } });
+const page = (cookie: string) => new NextRequest("https://app.test/dashboard", { headers: { cookie, "x-forwarded-for": "203.0.113.5" } });
 
 const sessions = (userId: string) => prisma.session.count({ where: { userId } });
 
@@ -48,8 +53,8 @@ describe("Pulseward account actions", () => {
     const u = await signedIn();
     await setPolicy({ blocklist: [{ kind: "account", value: u.userId }] });
 
-    const res = await proxy(page(u.token));
-    expect(res.status).toBe(307);
+    const res = await proxy(page(u.cookie));
+    expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("https://app.test/sign-in");
     expect(res.headers.get("set-cookie")).toContain("better-auth.session_token=;");
     expect(await sessions(u.userId)).toBe(0);
@@ -62,20 +67,26 @@ describe("Pulseward account actions", () => {
     const u = await signedIn();
     await setPolicy({ stepUp: [{ kind: "account", value: u.userId, since: new Date(Date.now() + 1000).toISOString() }] });
 
-    expect((await proxy(page(u.token))).status).toBe(307);
+    expect((await proxy(page(u.cookie))).status).toBe(303);
     expect(await sessions(u.userId)).toBe(0);
 
     await setPolicy({ stepUp: [{ kind: "account", value: u.userId, since: new Date(Date.now() - 1000).toISOString() }] });
-    const { token } = await auth.api.signInEmail({ body: { email: u.email, password: PASSWORD }, headers: headers() });
-    expect((await proxy(page(token!))).status).toBe(200);
+    expect((await proxy(page((await signIn(u.email)).cookie))).status).toBe(200);
+  });
+
+  it("never guards public pages, whose paths can carry tokens", async () => {
+    const u = await signedIn();
+    await setPolicy({ blocklist: [{ kind: "account", value: u.userId }] });
+    const invite = new NextRequest("https://app.test/invite/secret-token", { headers: { cookie: u.cookie } });
+    expect((await proxy(invite)).status).toBe(200);
   });
 
   it("other users and policies without account entries are untouched", async () => {
     const u = await signedIn();
     await setPolicy({ blocklist: [{ kind: "account", value: "someone-else" }] });
-    expect((await proxy(page(u.token))).status).toBe(200);
+    expect((await proxy(page(u.cookie))).status).toBe(200);
     await setPolicy({});
-    expect((await proxy(page(u.token))).status).toBe(200);
+    expect((await proxy(page(u.cookie))).status).toBe(200);
     expect(await sessions(u.userId)).toBeGreaterThan(0);
   });
 });
