@@ -49,12 +49,14 @@ export function scrubBreadcrumb<T extends Crumb>(crumb: T): T {
 }
 
 // Sentry v11 streamed span shape. Outgoing requests keep only the origin;
-// inbound spans keep their path, minus query and secret segments.
+// inbound spans keep their path, minus query and secret segments. `url.full` is
+// client-only in OTel semconv, so it marks a span as outgoing even without the op.
 export function scrubSpan<T extends { name: string; attributes: Record<string, unknown> }>(
   span: T,
 ): T {
   const attrs = span.attributes;
-  if (attrs["sentry.op"] === "http.client") {
+  const op = attrs["sentry.op"];
+  if ((typeof op === "string" && op.startsWith("http.client")) || "url.full" in attrs) {
     scrubData(attrs);
     span.name = urlsToOrigin(span.name);
     return span;

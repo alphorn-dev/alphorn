@@ -35,6 +35,12 @@ describe("sentry scrub", () => {
     expect(span.attributes["url.full"]).toBe("https://api.telegram.org");
   });
 
+  it("treats spans with url.full as outgoing even without the http.client op", () => {
+    const span = scrubSpan({ name: `POST ${TOKEN_URL}`, attributes: { "url.full": TOKEN_URL } });
+    expect(JSON.stringify(span)).not.toContain("SECRET");
+    expect(span.attributes["url.full"]).toBe("https://api.telegram.org");
+  });
+
   it("keeps inbound server spans", () => {
     const span = scrubSpan({ name: "POST /n/[publicId]", attributes: { "sentry.op": "http.server", "url.path": "/n/abc" } });
     expect(span.attributes["url.path"]).toBe("/n/abc");
