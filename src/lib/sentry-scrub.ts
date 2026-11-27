@@ -1,10 +1,18 @@
-// Outbound channel URLs carry credentials in their path or query (Telegram
-// bot tokens, Slack/Discord/Teams webhook paths, ntfy/Gotify/Matrix tokens).
-// Sentry records them verbatim on HTTP breadcrumbs and client spans, so keep
-// only the origin.
+// Nothing secret may leave the process through Sentry or OpenTelemetry:
+// - Outbound channel URLs carry credentials in their path or query (Telegram
+//   bot tokens, Slack/Discord/Teams webhook paths, ntfy/Gotify/Matrix tokens):
+//   only their origin is kept.
+// - Our own URLs carry tokens in the query (/reset-password?token=, OAuth
+//   callbacks) and in a few paths (SECRET_SEGMENT): the query is dropped and
+//   those segments are redacted.
+// - Request headers, cookies and bodies (API keys, session cookies, webhook
+//   payloads) are dropped from Sentry events.
 
 const FULL_URL_KEYS = ["url", "http.url", "url.full"];
 const PARTIAL_URL_KEYS = ["http.target", "url.path", "url.query"];
+
+// Routes whose next path segment is a secret: Better Auth's reset link, invite links, invitations.
+const SECRET_SEGMENT = /(\/api\/auth\/reset-password|\/invite|\/accept-invitation)\/[^/?#\s]+/g;
 
 export function urlOrigin(value: unknown): unknown {
   if (typeof value !== "string") return value;
@@ -17,42 +25,86 @@ export function urlOrigin(value: unknown): unknown {
   return "[Filtered]";
 }
 
+/** A path, URL or span name of our own routes without query/fragment and with secret segments redacted. */
+export function scrubPath(value: unknown): string {
+  return String(value).replace(/[?#]\S*/g, "").replace(SECRET_SEGMENT, "$1/[Filtered]");
+}
+
+const urlsToOrigin = (v: unknown) => String(v).replace(/https?:\/\/\S+/g, (u) => String(urlOrigin(u)));
+
 function scrubData(data: Record<string, unknown> | undefined): void {
   if (!data) return;
   for (const key of FULL_URL_KEYS) if (key in data) data[key] = urlOrigin(data[key]);
   for (const key of PARTIAL_URL_KEYS) delete data[key];
 }
 
-export function scrubBreadcrumb<T extends { category?: string; data?: Record<string, unknown> }>(
-  crumb: T,
-): T {
-  if (crumb.category === "http" || crumb.category === "fetch") scrubData(crumb.data);
+type Crumb = { category?: string; data?: Record<string, unknown> };
+
+export function scrubBreadcrumb<T extends Crumb>(crumb: T): T {
+  if (crumb.category === "http" || crumb.category === "fetch" || crumb.category === "xhr") scrubData(crumb.data);
+  if (crumb.category === "navigation" && crumb.data) {
+    for (const key of ["from", "to"]) if (key in crumb.data) crumb.data[key] = scrubPath(crumb.data[key]);
+  }
   return crumb;
 }
 
-// Sentry v11 streamed span shape. Only outgoing requests are scrubbed
-// (`url.full` is client-only in OTel semconv); inbound server spans describe
-// our own routes and keep their path.
+// Sentry v11 streamed span shape. Outgoing requests keep only the origin;
+// inbound spans keep their path, minus query and secret segments.
 export function scrubSpan<T extends { name: string; attributes: Record<string, unknown> }>(
   span: T,
 ): T {
   const attrs = span.attributes;
-  if (attrs["sentry.op"] !== "http.client" && !("url.full" in attrs)) return span;
-  scrubData(attrs);
-  span.name = span.name.replace(/https?:\/\/\S+/g, (u) => String(urlOrigin(u)));
+  if (attrs["sentry.op"] === "http.client") {
+    scrubData(attrs);
+    span.name = urlsToOrigin(span.name);
+    return span;
+  }
+  for (const key of [...FULL_URL_KEYS, "http.target", "url.path"]) if (key in attrs) attrs[key] = scrubPath(attrs[key]);
+  delete attrs["url.query"];
+  span.name = scrubPath(urlsToOrigin(span.name));
   return span;
 }
 
-// Same rule for OpenTelemetry spans (src/otel.ts), applied in a SpanProcessor's
+interface ScrubbableEvent {
+  transaction?: string;
+  request?: { url?: string; query_string?: unknown; headers?: unknown; cookies?: unknown; data?: unknown };
+  breadcrumbs?: Crumb[];
+}
+
+/** beforeSend / beforeSendTransaction: no headers, cookies, body or query; secret path segments redacted. */
+export function scrubEvent<T extends ScrubbableEvent>(event: T): T {
+  if (event.transaction) event.transaction = scrubPath(event.transaction);
+  const req = event.request;
+  if (req) {
+    if (req.url) req.url = scrubPath(req.url);
+    delete req.query_string;
+    delete req.headers;
+    delete req.cookies;
+    delete req.data;
+  }
+  event.breadcrumbs?.forEach(scrubBreadcrumb);
+  return event;
+}
+
+/** Spread into every Sentry.init (server, browser, worker, SSE server). */
+export const sentryScrubOptions = {
+  beforeBreadcrumb: scrubBreadcrumb,
+  beforeSendSpan: scrubSpan,
+  beforeSend: scrubEvent,
+  beforeSendTransaction: scrubEvent,
+};
+
+// Same rules for OpenTelemetry spans (src/otel.ts), applied in a SpanProcessor's
 // onEnding. Outgoing (CLIENT) spans keep only the origin. Inbound spans keep
-// their path but lose the query string: Next.js records `http.target` with it,
-// and page URLs such as /reset-password?token=... carry secrets there.
+// their path minus query and secret segments.
 const SPAN_KIND_CLIENT = 2;
 
 interface WritableOtelSpan {
   kind: number;
+  name: string;
   attributes: Record<string, unknown>;
   setAttribute(key: string, value: string): unknown;
+  updateName(name: string): unknown;
 }
 
 export function scrubOtelSpan(span: WritableOtelSpan): void {
@@ -60,12 +112,15 @@ export function scrubOtelSpan(span: WritableOtelSpan): void {
   const set = (key: string, fn: (v: unknown) => unknown) => {
     if (key in attrs) span.setAttribute(key, String(fn(attrs[key])));
   };
+  // Next.js names its fetch spans "fetch POST <full url>" (also in next.span_name), on any span kind.
+  const name = (v: unknown) => scrubPath(urlsToOrigin(v));
+  span.updateName(name(span.name));
+  set("next.span_name", name);
   if (span.kind === SPAN_KIND_CLIENT) {
     for (const key of FULL_URL_KEYS) set(key, urlOrigin);
     for (const key of PARTIAL_URL_KEYS) set(key, () => "[Filtered]");
     return;
   }
-  const stripQuery = (v: unknown) => String(v).split("?")[0];
-  for (const key of [...FULL_URL_KEYS, "http.target"]) set(key, stripQuery);
+  for (const key of [...FULL_URL_KEYS, "http.target", "url.path"]) set(key, scrubPath);
   set("url.query", () => "[Filtered]");
 }

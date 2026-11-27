@@ -35,7 +35,9 @@ interface Logger {
 
 function toSentry(level: Level, mergedAttrs: Bindings, msg: string) {
   try {
-    const fn = Sentry.logger[level];
+    // With OpenTelemetry on, pino lines already go out as OTel logs (src/otel.ts).
+    const otelLogs = (globalThis as { __alphornOtelLogs?: boolean }).__alphornOtelLogs === true;
+    const fn = otelLogs ? undefined : Sentry.logger[level];
     if (fn) {
       const attrs = Object.fromEntries(
         Object.entries(mergedAttrs).map(([k, v]) => [k, String(v)])

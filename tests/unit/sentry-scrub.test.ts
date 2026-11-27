@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scrubBreadcrumb, scrubOtelSpan, scrubSpan } from "@/lib/sentry-scrub";
+import { scrubBreadcrumb, scrubEvent, scrubOtelSpan, scrubPath, scrubSpan } from "@/lib/sentry-scrub";
 
 const TOKEN_URL = "https://api.telegram.org/bot123:SECRET/sendMessage?x=1";
 
@@ -42,9 +42,22 @@ describe("sentry scrub", () => {
 });
 
 describe("otel span scrub", () => {
-  function span(kind: number, attributes: Record<string, unknown>) {
-    return { kind, attributes, setAttribute(k: string, v: string) { attributes[k] = v; } };
+  function span(kind: number, attributes: Record<string, unknown>, name = "span") {
+    return {
+      kind,
+      name,
+      attributes,
+      setAttribute(k: string, v: string) { attributes[k] = v; },
+      updateName(n: string) { this.name = n; },
+    };
   }
+
+  it("scrubs URLs in the span name and next.span_name (Next.js fetch spans)", () => {
+    const s = span(2, { "next.span_name": `fetch POST ${TOKEN_URL}`, "http.url": TOKEN_URL }, `fetch POST ${TOKEN_URL}`);
+    scrubOtelSpan(s);
+    expect(s.name).toBe("fetch POST https://api.telegram.org");
+    expect(JSON.stringify(s.attributes)).not.toContain("SECRET");
+  });
 
   it("reduces outgoing (client) span URLs to their origin", () => {
     const s = span(2, { "url.full": TOKEN_URL, "url.path": "/bot123:SECRET/sendMessage", "url.query": "x=1", "server.address": "api.telegram.org" });
@@ -66,5 +79,45 @@ describe("otel span scrub", () => {
     const s = span(2, { "http.request.method": "POST" });
     scrubOtelSpan(s);
     expect(s.attributes).toEqual({ "http.request.method": "POST" });
+  });
+});
+
+describe("secret paths", () => {
+  it("redacts reset, invite and invitation tokens and drops the query", () => {
+    expect(scrubPath("/api/auth/reset-password/SECRET?callbackURL=/x")).toBe("/api/auth/reset-password/[Filtered]");
+    expect(scrubPath("https://app.example.com/invite/SECRET")).toBe("https://app.example.com/invite/[Filtered]");
+    expect(scrubPath("GET /accept-invitation/SECRET")).toBe("GET /accept-invitation/[Filtered]");
+    expect(scrubPath("/reset-password?token=SECRET")).toBe("/reset-password");
+    expect(scrubPath("/webhooks/abc")).toBe("/webhooks/abc");
+  });
+
+  it("redacts token paths on inbound otel spans", () => {
+    const attributes: Record<string, unknown> = { "url.path": "/invite/SECRET", "http.target": "/invite/SECRET?x=1" };
+    const s = {
+      kind: 1, name: "GET /invite/SECRET", attributes,
+      setAttribute(k: string, v: string) { attributes[k] = v; },
+      updateName(n: string) { this.name = n; },
+    };
+    scrubOtelSpan(s);
+    expect(JSON.stringify(s)).not.toContain("SECRET");
+  });
+
+  it("strips request headers, cookies, body and secret paths from sentry events", () => {
+    const event = scrubEvent({
+      transaction: "GET /invite/SECRET",
+      request: {
+        url: "https://app.example.com/api/auth/reset-password/SECRET?callbackURL=/x",
+        query_string: "token=SECRET",
+        headers: { authorization: "Bearer SECRET" },
+        cookies: { session: "SECRET" },
+        data: "SECRET",
+      },
+      breadcrumbs: [
+        { category: "navigation", data: { from: "/reset-password?token=SECRET", to: "/invite/SECRET" } },
+        { category: "fetch", data: { url: TOKEN_URL } },
+      ],
+    });
+    expect(JSON.stringify(event)).not.toContain("SECRET");
+    expect(event.request?.url).toBe("https://app.example.com/api/auth/reset-password/[Filtered]");
   });
 });

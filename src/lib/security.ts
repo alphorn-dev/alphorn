@@ -3,6 +3,7 @@ import { createSecurity, type Security } from "@pulseward/security";
 import { clientCountry, clientIp } from "@pulseward/security/next";
 import { clientIp as resolveClientIp } from "./http/client-ip";
 import { logger } from "./logger";
+import { scrubPath } from "./sentry-scrub";
 
 // Optional Pulseward security SDK. Without PULSEWARD_SECURITY_KEY it stays local-only in
 // monitor mode: events go nowhere and nothing is ever blocked. With a key, events go to
@@ -36,7 +37,7 @@ export async function requestContext() {
   return {
     ip: clientIp(h, security.clientIp),
     country: clientCountry(h, security.country),
-    route: h.get("x-pathname") ?? undefined,
+    route: scrubPath(h.get("x-pathname") ?? "") || undefined,
   };
 }
 

@@ -1,8 +1,9 @@
 import * as Sentry from "@sentry/nextjs";
 import { APP_VERSION } from "@/lib/version";
+import { sentryScrubOptions } from "@/lib/sentry-scrub";
 
 function init(dsn: string, environment: string, tracesSampleRate: number | undefined) {
-  Sentry.init({ dsn, environment, tracesSampleRate, release: APP_VERSION });
+  Sentry.init({ dsn, environment, tracesSampleRate, release: APP_VERSION, ...sentryScrubOptions });
 }
 
 if (process.env.NEXT_PUBLIC_SENTRY_DSN) {

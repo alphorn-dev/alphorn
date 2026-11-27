@@ -6,13 +6,15 @@ import { security } from "@/lib/security";
 // Pulseward block lists and the hammering rule on API routes (inert without a key). Not on:
 // health checks (monitors), session keeping (useSession polls get-session; blocking it signs
 // out everyone behind a shared IP), SSE streams (long-lived, reconnect often), and webhooks
-// from Paddle/GitHub (many tenants behind few sender IPs). Scanner paths (/.env, /.git/, ...)
+// from Paddle/GitHub (many tenants behind few sender IPs), Better Auth's reset link (the token
+// is in the path and would reach Pulseward as the route; Better Auth rate-limits it). Scanner paths (/.env, /.git/, ...)
 // are reported on every path the matcher below lets through.
 const UNGUARDED_API = [
   "/api/health",
   "/api/sentry-config",
   "/api/auth/get-session",
   "/api/auth/sign-out",
+  "/api/auth/reset-password/",
   "/api/stream/",
   "/api/paddle/webhook",
   "/api/github/webhook",

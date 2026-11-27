@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
 import { APP_VERSION } from "@/lib/version";
-import { scrubBreadcrumb, scrubSpan } from "@/lib/sentry-scrub";
+import { sentryScrubOptions } from "@/lib/sentry-scrub";
 
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
@@ -16,8 +16,7 @@ export async function register() {
       release: APP_VERSION,
       // otel.mjs owns the tracer provider when OpenTelemetry is on (one provider per process).
       enableOpenTelemetrySetup: !process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
-      beforeBreadcrumb: scrubBreadcrumb,
-      beforeSendSpan: scrubSpan,
+      ...sentryScrubOptions,
     });
   }
 

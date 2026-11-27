@@ -57,7 +57,7 @@ describe("handleDelivery - worker integration", () => {
     const { deliveryId } = await createDeliveryFixture();
     setTestChannelBehavior({ kind: "transient", message: "gateway 502" });
 
-    await expect(handleDelivery({ deliveryId })).rejects.toThrow("gateway 502");
+    await expect(handleDelivery({ deliveryId })).rejects.toThrow(/^Delivery failed: Error$/); // the provider response only lands in lastError
 
     const row = await getDelivery(deliveryId);
     expect(row.status).toBe("FAILED");

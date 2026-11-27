@@ -12,6 +12,7 @@ import { formatSseComment, formatSseEvent } from "../lib/sse/format";
 import { clientIp } from "../lib/http/client-ip";
 import type { Notification } from "../channels/types";
 import type { SseConfig } from "../lib/sse/format";
+import { sentryScrubOptions } from "../lib/sentry-scrub";
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? "info",
@@ -28,6 +29,7 @@ if (process.env.SENTRY_DSN) {
     dsn: process.env.SENTRY_DSN,
     environment: process.env.SENTRY_ENVIRONMENT || "production",
     release: process.env.APP_VERSION,
+    ...sentryScrubOptions,
   });
 }
 

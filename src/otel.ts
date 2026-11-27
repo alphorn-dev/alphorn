@@ -43,10 +43,19 @@ const sdk = new NodeSDK({
       // Uptime monitors and container health checks poll this every few seconds.
       ignoreIncomingRequestHook: (req) => !!req.url?.startsWith("/api/health"),
     },
+    // pg-boss polling/maintenance and the (untraced) health check query would otherwise each
+    // show up as their own root trace every few seconds. DB spans inside requests/jobs stay.
+    "@opentelemetry/instrumentation-pg": { requireParentSpan: true },
   }),
 });
 
 sdk.start();
+
+// Pino logs now reach the OTLP endpoint (instrumentation-pino); src/lib/logger.ts skips Sentry
+// Logs then, so each line is sent once. Sentry issues (captureException) are unaffected.
+if (process.env.OTEL_LOGS_EXPORTER !== "none") {
+  (globalThis as { __alphornOtelLogs?: boolean }).__alphornOtelLogs = true;
+}
 
 process.once("SIGTERM", () => {
   sdk.shutdown().catch(() => {});

@@ -4,6 +4,7 @@ import type { LocalRule } from "@pulseward/security";
 import { prisma } from "../db";
 import { security } from "../security";
 import { endpointSucceeded } from "./second-factor";
+import { scrubPath } from "../sentry-scrub";
 
 // Better Auth <-> Pulseward security SDK (src/lib/security.ts), wired in ./index.ts. Better
 // Auth's own 429s and the 2FA lockout answer before any after-hook runs: those are reported
@@ -21,7 +22,7 @@ function requestFields(ctx: Ctx) {
     ip: h ? clientIp(h, security.clientIp) : undefined,
     country: h ? clientCountry(h, security.country) : undefined,
     userAgent: h?.get("user-agent") ?? undefined,
-    route: `/api/auth${ctx.path}`,
+    route: scrubPath(`/api/auth${ctx.path}`),
   };
 }
 

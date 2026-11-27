@@ -140,7 +140,9 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
         jobLogger.info({ delaySec }, "Delivery throttled - rescheduled");
         return;
       }
-      throw err;
+      // pg-boss records the thrown error on its OTel span: the provider's response stays in
+      // Delivery.lastError, the span only gets the error name.
+      throw new Error(`Delivery failed: ${errorLogFields(err).errorName}`);
     }
   }
 
