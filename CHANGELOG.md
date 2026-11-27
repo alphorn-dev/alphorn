@@ -13,6 +13,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 - **`/api/health` is safer for uptime monitors**: the database check times out after 2 s instead of hanging, and responses are never cached.
 - **Test messages show the real error**: when sending a test message to a channel fails, the dialog shows why instead of a generic error.
+- **Faster dashboard**: the sidebar shows your projects and the Settings and Billing links immediately instead of popping them in after the page loads, and the Messages and webhook pages download less JavaScript. The project switcher also reflects renamed projects and newly added two-factor methods without a reload.
 
 ### Security
 

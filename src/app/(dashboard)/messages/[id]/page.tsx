@@ -17,7 +17,7 @@ import { CopyButton } from "@/components/copy-button";
 import { PriorityBadge } from "@/components/priority-badge";
 import { formatDateTime } from "@/lib/format-date";
 import { getMemberRole } from "@/lib/auth/server";
-import { isWithinRetryWindow } from "@/worker/deliver";
+import { isWithinRetryWindow } from "@/worker/retry-window";
 
 export default async function MessageDetailPage({
   params,

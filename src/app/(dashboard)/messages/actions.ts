@@ -10,7 +10,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { evaluateFilter } from "@/lib/filter";
 import type { FilterDefinition } from "@/lib/filter/schema";
 import { persistMessageAndEnqueueDeliveries } from "@/lib/delivery";
-import { isWithinRetryWindow } from "@/worker/deliver";
+import { isWithinRetryWindow } from "@/worker/retry-window";
 import { messageOrderBy, parsePageSize } from "./query";
 import {
   checkMessageQuotaForSubscription,

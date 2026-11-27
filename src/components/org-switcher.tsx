@@ -1,11 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { showError } from "@/lib/toast-error";
 import { authClient } from "@/lib/auth/client";
 import { generateOrgSlug } from "@/lib/org-slug";
-import { getOrgs2FARequirements } from "@/app/(dashboard)/settings/actions";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -27,53 +26,27 @@ import { Label } from "@/components/ui/label";
 import { ChevronsUpDown, Check, Plus, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
-interface Org {
+export interface Org {
   id: string;
   name: string;
-  slug: string | null;
 }
 
-function toOrg(data: { id: string; name: string; slug?: string | null }): Org {
-  return { id: data.id, name: data.name, slug: data.slug ?? null };
-}
-
-export function OrgSwitcher() {
+// Props come from the dashboard layout; router.refresh() re-renders it with fresh data.
+export function OrgSwitcher({
+  orgs,
+  activeOrgId,
+  lockedOrgIds,
+}: {
+  orgs: Org[];
+  activeOrgId: string | null;
+  lockedOrgIds: string[];
+}) {
   const router = useRouter();
   const pathname = usePathname();
-  const [orgs, setOrgs] = useState<Org[]>([]);
-  const [activeOrg, setActiveOrg] = useState<Org | null>(null);
-  const [lockedOrgIds, setLockedOrgIds] = useState<Set<string>>(new Set());
   const [dialogOpen, setDialogOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState("");
   const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      const [orgsResult, activeResult, locked] = await Promise.all([
-        authClient.organization.list(),
-        authClient.organization.getOrganization(),
-        getOrgs2FARequirements(),
-      ]);
-      if (cancelled) return;
-      if (orgsResult.data) setOrgs(orgsResult.data.map(toOrg));
-      if (activeResult.data) setActiveOrg(toOrg(activeResult.data));
-      setLockedOrgIds(new Set(locked));
-    }
-    load();
-    return () => { cancelled = true; };
-  }, []);
-
-  async function refreshOrgs() {
-    const [orgsResult, activeResult, locked] = await Promise.all([
-      authClient.organization.list(),
-      authClient.organization.getOrganization(),
-      getOrgs2FARequirements(),
-    ]);
-    if (orgsResult.data) setOrgs(orgsResult.data.map(toOrg));
-    if (activeResult.data) setActiveOrg(toOrg(activeResult.data));
-    setLockedOrgIds(new Set(locked));
-  }
+  const activeOrg = orgs.find((o) => o.id === activeOrgId) ?? null;
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -89,20 +62,15 @@ export function OrgSwitcher() {
     }
     setDialogOpen(false);
     setNewOrgName("");
-    await refreshOrgs();
     router.refresh();
   }
 
   async function handleSelect(orgId: string) {
     await authClient.organization.setActive({ organizationId: orgId });
-    const { data } = await authClient.organization.getOrganization();
-    if (data) setActiveOrg(toOrg(data));
     const detailMatch = pathname?.match(/^\/(webhooks|channels|messages)\/[^/]+/);
-    if (detailMatch) {
-      router.push(`/${detailMatch[1]}`);
-    } else {
-      router.refresh();
-    }
+    // push alone keeps the shared layout (sidebar props); refresh re-renders it for the new project.
+    if (detailMatch) router.push(`/${detailMatch[1]}`);
+    router.refresh();
   }
 
   return (
@@ -125,7 +93,7 @@ export function OrgSwitcher() {
             </div>
           )}
           {orgs.map((org) => {
-            const isLocked = lockedOrgIds.has(org.id);
+            const isLocked = lockedOrgIds.includes(org.id);
             return (
               <DropdownMenuItem
                 key={org.id}

@@ -35,7 +35,7 @@ import {
   ListFilter,
 } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
-import { PRIORITY_OPTIONS } from "@/lib/filter/schema";
+import { PRIORITY_OPTIONS } from "@/lib/filter/labels";
 import { PriorityBadge } from "@/components/priority-badge";
 import type { MessageFilters } from "./actions";
 import { PAGE_SIZES } from "./query";

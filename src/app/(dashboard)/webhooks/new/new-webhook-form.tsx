@@ -26,7 +26,7 @@ import { ArrowLeft } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
-import { type ChannelSelection, validateFilter } from "@/lib/filter/schema";
+import type { ChannelSelection } from "@/lib/filter/schema";
 import type { ChannelOption } from "@/channels/types";
 
 export default function NewWebhookForm({
@@ -52,6 +52,8 @@ export default function NewWebhookForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
 
+    // Loaded on submit: the schema pulls in zod + re2js.
+    const { validateFilter } = await import("@/lib/filter/schema");
     for (const sel of selectedChannels) {
       const err = validateFilter(sel.filter);
       if (err) {

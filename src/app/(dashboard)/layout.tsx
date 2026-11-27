@@ -1,5 +1,10 @@
 import { redirect } from "next/navigation";
-import { getSession, isSecondFactorPending } from "@/lib/auth/server";
+import {
+  currentUserOrgs2FAGap,
+  getMemberRole,
+  getSession,
+  isSecondFactorPending,
+} from "@/lib/auth/server";
 import { prisma } from "@/lib/db";
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
@@ -18,20 +23,32 @@ export default async function DashboardLayout({
     redirect((await isSecondFactorPending()) ? "/verify-2fa" : "/sign-in");
   }
 
+  // Sidebar data, fetched here so the nav and project switcher render complete on the server.
+  const [role, memberships, lockedOrgIds] = await Promise.all([
+    getMemberRole(),
+    prisma.member.findMany({
+      where: { userId: session.user.id },
+      select: { organization: { select: { id: true, name: true } } },
+      orderBy: { createdAt: "asc" },
+    }),
+    currentUserOrgs2FAGap(),
+  ]);
+
   // getSession auto-selects an accessible org. If none could be selected and
   // the user has no memberships at all, send them to project creation.
   // If they have memberships but all require 2FA they don't have, pages handle it.
-  if (!session.session.activeOrganizationId) {
-    const hasAnyMembership = await prisma.member.findFirst({
-      where: { userId: session.user.id },
-      select: { id: true },
-    });
-    if (!hasAnyMembership) redirect("/new-project");
+  if (!session.session.activeOrganizationId && memberships.length === 0) {
+    redirect("/new-project");
   }
 
   return (
     <SidebarProvider>
-      <AppSidebar />
+      <AppSidebar
+        isAdminOrOwner={role === "owner" || role === "admin"}
+        orgs={memberships.map((m) => m.organization)}
+        activeOrgId={session.session.activeOrganizationId ?? null}
+        lockedOrgIds={lockedOrgIds}
+      />
       <SidebarInset>
         <BreadcrumbProvider>
         <header className="flex h-12 items-center gap-3 border-b px-6">

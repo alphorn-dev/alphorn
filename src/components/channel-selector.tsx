@@ -1,17 +1,24 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { FilterBuilder } from "@/components/filter-builder";
-import { FilterTestPanel } from "@/components/filter-test-panel";
 import { ChannelIcon } from "@/components/channel-icons";
 import { Filter, ChevronDown, ChevronUp } from "lucide-react";
 import type { ChannelSelection, FilterDefinition } from "@/lib/filter/schema";
 import type { ChannelOption } from "@/channels/types";
+
+// Both pull in zod + re2js (~75 KB gzipped) and only render once a filter is expanded.
+const FilterBuilder = dynamic(() =>
+  import("@/components/filter-builder").then((m) => m.FilterBuilder)
+);
+const FilterTestPanel = dynamic(() =>
+  import("@/components/filter-test-panel").then((m) => m.FilterTestPanel)
+);
 
 interface ChannelSelectorProps {
   channels: ChannelOption[];

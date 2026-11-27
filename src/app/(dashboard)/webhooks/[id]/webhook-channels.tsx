@@ -6,7 +6,7 @@ import { getChannelMeta } from "@/channels/meta";
 import { updateWebhookChannels, toggleWebhookChannel } from "../actions";
 import { getChannelsForOrg } from "../../channels/actions";
 import { getAllTagsForOrg } from "../../messages/actions";
-import { type FilterDefinition, type ChannelSelection, validateFilter } from "@/lib/filter/schema";
+import type { FilterDefinition, ChannelSelection } from "@/lib/filter/schema";
 import { ChannelSelector } from "@/components/channel-selector";
 import { ChannelIcon } from "@/components/channel-icons";
 import { Button } from "@/components/ui/button";
@@ -87,6 +87,8 @@ export function WebhookChannels({ webhookId, channels: initialChannels, isAdminO
   }
 
   async function handleSave() {
+    // Loaded on submit: the schema pulls in zod + re2js.
+    const { validateFilter } = await import("@/lib/filter/schema");
     for (const sel of selectedChannels) {
       const err = validateFilter(sel.filter);
       if (err) {

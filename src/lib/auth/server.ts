@@ -16,18 +16,19 @@ async function resolveActiveOrgId(
 
   if (currentOrgId) {
     // Removing a member doesn't touch their sessions, so re-check membership on every request.
-    const member = await prisma.member.findFirst({
-      where: { organizationId: currentOrgId, userId },
-      select: { id: true },
-    });
-    const locked =
-      !satisfies2FA &&
-      !!(
-        await prisma.organizationSettings.findUnique({
-          where: { organizationId: currentOrgId },
-          select: { requireTwoFactor: true },
-        })
-      )?.requireTwoFactor;
+    const [member, settings] = await Promise.all([
+      prisma.member.findFirst({
+        where: { organizationId: currentOrgId, userId },
+        select: { id: true },
+      }),
+      satisfies2FA
+        ? null
+        : prisma.organizationSettings.findUnique({
+            where: { organizationId: currentOrgId },
+            select: { requireTwoFactor: true },
+          }),
+    ]);
+    const locked = !!settings?.requireTwoFactor;
     if (!member || locked) {
       await auth.api.setActiveOrganization({
         headers: await headers(),

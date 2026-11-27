@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import * as Sentry from "@sentry/nextjs";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { signOut, useSession, authClient } from "@/lib/auth/client";
-import { OrgSwitcher } from "./org-switcher";
+import { signOut, useSession } from "@/lib/auth/client";
+import { OrgSwitcher, type Org } from "./org-switcher";
 import {
   Sidebar,
   SidebarContent,
@@ -48,29 +48,25 @@ const navItems = [
   { title: "Settings", href: "/settings", icon: Settings },
 ];
 
-export function AppSidebar() {
+export function AppSidebar({
+  isAdminOrOwner,
+  orgs,
+  activeOrgId,
+  lockedOrgIds,
+}: {
+  isAdminOrOwner: boolean;
+  orgs: Org[];
+  activeOrgId: string | null;
+  lockedOrgIds: string[];
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = useSession();
-
-  const [memberRole, setMemberRole] = useState<string | null>(null);
-
-  const activeOrganizationId = (session?.session as Record<string, unknown>)?.activeOrganizationId;
-
-  useEffect(() => {
-    if (!session?.user?.id) return;
-    // Own role only: the full member list is admin-only (src/lib/auth/index.ts).
-    authClient.organization.getActiveMemberRole().then(({ data }) => {
-      setMemberRole(data?.role ?? null);
-    });
-  }, [session?.user?.id, activeOrganizationId]);
 
   // Browser errors carry the user id (no email). Sign-out hard-reloads, which clears it.
   useEffect(() => {
     Sentry.setUser(session?.user?.id ? { id: session.user.id } : null);
   }, [session?.user?.id]);
-
-  const isAdminOrOwner = memberRole === "owner" || memberRole === "admin";
 
   const visibleNavItems = navItems.filter(
     (item) =>
@@ -93,7 +89,7 @@ export function AppSidebar() {
           Alphorn
         </Link>
         <div className="mt-3">
-          <OrgSwitcher />
+          <OrgSwitcher orgs={orgs} activeOrgId={activeOrgId} lockedOrgIds={lockedOrgIds} />
         </div>
       </SidebarHeader>
 

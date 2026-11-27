@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { updateWebhook, deleteWebhook } from "../../actions";
-import { type FilterDefinition, type ChannelSelection, validateFilter } from "@/lib/filter/schema";
+import type { FilterDefinition, ChannelSelection } from "@/lib/filter/schema";
 import { ChannelSelector } from "@/components/channel-selector";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
@@ -72,6 +72,8 @@ export default function EditWebhookForm({
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
 
+    // Loaded on submit: the schema pulls in zod + re2js.
+    const { validateFilter } = await import("@/lib/filter/schema");
     for (const sel of selectedChannels) {
       const err = validateFilter(sel.filter);
       if (err) {
