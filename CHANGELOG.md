@@ -6,6 +6,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Added
 
+- **System emails leave a trace in the log**: every verification, password reset and invitation email the SMTP server accepts is logged with its Message-ID (no address), so a mail that never arrives can be looked up at the SMTP provider. A partly configured SMTP setup (some `SMTP_*` variables missing) now warns at startup instead of silently sending nothing; a Microsoft sign-in refused for an unverified email logs the reason.
 - **Pulseward notifications are recognized**: webhooks from Pulseward (through its Alphorn channel or its generic webhook) get a proper title, message, priority and tags in `auto` extract mode.
 - **Optional monitoring for self-hosters**: Sentry tracing (`SENTRY_TRACES_SAMPLE_RATE`), OpenTelemetry (`OTEL_EXPORTER_OTLP_ENDPOINT`), the Pulseward security SDK and uptime heartbeats for the delivery and retention sweeps. Everything is off unless configured, see `.env.example`.
 - **Standalone SSE server ships in the Docker image**: run the image with `MODE=sse` to serve live SSE streams from a dedicated process. It listens on `SSE_PORT` (default 4000), accepts both `/stream/<id>` and `/api/stream/<id>` (so a load balancer can forward `/api/stream/*` unchanged) and has a `/health` endpoint. `pnpm sse-server` now builds and runs the same bundle.

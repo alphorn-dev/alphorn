@@ -45,16 +45,18 @@ function getTransporter(): Transporter {
   return transporter;
 }
 
+/** Resolves with the Message-ID once the SMTP server has accepted the mail. */
 export async function sendMail(
   to: string,
   subject: string,
   html: string,
-): Promise<void> {
+): Promise<string> {
   const transport = getTransporter();
-  await transport.sendMail({
+  const info = await transport.sendMail({
     from: getSmtpConfig().from,
     to,
     subject,
     html,
   });
+  return info.messageId;
 }

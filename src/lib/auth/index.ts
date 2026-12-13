@@ -50,6 +50,14 @@ if (process.env.NODE_ENV === "production") {
   if (!process.env.BETTER_AUTH_URL) {
     logger.warn({ component: "auth" }, "BETTER_AUTH_URL is not set: verification, reset and invitation links cannot be built");
   }
+  const smtpVars = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"];
+  const missing = smtpVars.filter((name) => !process.env[name]);
+  if (missing.length > 0 && missing.length < smtpVars.length) {
+    logger.warn(
+      { component: "mailer", missing: missing.join(",") },
+      "SMTP is only partly configured, so no email is sent and users sign up unverified",
+    );
+  }
   if (!trustedProxies) {
     logger.warn(
       { component: "auth" },
@@ -75,7 +83,9 @@ async function trySendMail(
   html: string,
 ): Promise<void> {
   try {
-    await sendMail(to, subject, html);
+    const messageId = await sendMail(to, subject, html);
+    // Accepted is not delivered: the Message-ID finds the mail in the SMTP provider's log.
+    logger.info({ component: "mailer", label, messageId }, "Email accepted by the SMTP server");
   } catch (err) {
     // Not err.message: SMTP rejections usually quote the recipient address.
     logger.error({ component: "mailer", label, ...errorLogFields(err) }, "Failed to send email");
@@ -345,7 +355,18 @@ export const auth = betterAuth({
         // Sign-up and linking to an existing account by email need an email Microsoft vouches
         // for. Without one: no user, no link, no session (see accountLinking and the user
         // create hook); the callback redirects to /sign-in with an error instead.
-        mapProfileToUser: (profile) => ({ emailVerified: microsoftEmailVerified(profile) }),
+        mapProfileToUser: (profile) => {
+          const emailVerified = microsoftEmailVerified(profile);
+          // The reason sign-up or linking gets refused: "absent" = the app registration does
+          // not send the claim, false = the email's domain is not verified in the user's tenant.
+          if (!emailVerified) {
+            logger.info(
+              { component: "auth", xms_edov: String(profile.xms_edov ?? "absent").slice(0, 16) },
+              "Microsoft does not vouch for this account's email",
+            );
+          }
+          return { emailVerified };
+        },
         requireEmailVerification: true,
       },
     }),
