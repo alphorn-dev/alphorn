@@ -12,7 +12,7 @@ async function emailVerified(claims: Record<string, unknown>) {
   const provider = microsoft({
     clientId: "id",
     clientSecret: "secret",
-    mapProfileToUser: (profile) => (microsoftEmailVerified(profile) ? { emailVerified: true } : {}),
+    mapProfileToUser: (profile) => ({ emailVerified: microsoftEmailVerified(profile) }),
   });
   return (await provider.getUserInfo({ idToken }))?.user.emailVerified;
 }
@@ -33,7 +33,9 @@ describe("Microsoft email verification", () => {
     expect(await emailVerified({ tid: CONSUMER, xms_edov: false })).toBe(false);
   });
 
-  it("keeps Better Auth's own verified-email claims working", async () => {
-    expect(await emailVerified({ tid: WORK, verified_primary_email: ["alice@example.com"] })).toBe(true);
+  it("decides alone: other claims in the token cannot make the email verified", async () => {
+    expect(await emailVerified({ tid: WORK, email_verified: true })).toBe(false);
+    expect(await emailVerified({ tid: WORK, verified_primary_email: ["alice@example.com"] })).toBe(false);
+    expect(await emailVerified({ tid: WORK, xms_edov: false, email_verified: true })).toBe(false);
   });
 });

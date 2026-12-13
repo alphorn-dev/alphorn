@@ -345,7 +345,7 @@ export const auth = betterAuth({
         // Sign-up and linking to an existing account by email need an email Microsoft vouches
         // for. Without one: no user, no link, no session (see accountLinking and the user
         // create hook); the callback redirects to /sign-in with an error instead.
-        mapProfileToUser: (profile) => (microsoftEmailVerified(profile) ? { emailVerified: true } : {}),
+        mapProfileToUser: (profile) => ({ emailVerified: microsoftEmailVerified(profile) }),
         requireEmailVerification: true,
       },
     }),
