@@ -14,6 +14,7 @@ This release has changes that can break an existing setup. Check these first; de
 - **SMTP with a username or password requires TLS** (port 465, or STARTTLS on 587). A plaintext-only server on port 25 or 2525 stops sending.
 - **Microsoft 365 work accounts need the `email` and `xms_edov` ID-token claims** in your app registration for new sign-ups and account linking. Accounts that are already linked keep working.
 - **Log lines use level names and ISO timestamps**: filters on the numeric `level` need to switch to `"info"`, `"error"` and so on.
+- **`/api/health` no longer returns a `message` field** when the database is unreachable: the answer is `503` with `{"status": "error", "version": "..."}`. A monitor that matches the text `database unreachable` needs to check the status code or `status` instead.
 
 ### Added
 
@@ -29,7 +30,7 @@ This release has changes that can break an existing setup. Check these first; de
 
 - **Node.js 24 is now the minimum**: the Docker image already runs on Node 24. If you run Alphorn outside Docker, upgrade to Node.js 24 or later before updating.
 - **Production logs are readable**: each log line is still one JSON object, but `level` is now a name (`"info"`, `"error"`) instead of a number and `time` an ISO timestamp instead of epoch milliseconds. If you filter logs on the numeric level, switch to the names. For colored output pipe the logs through `pino-pretty`.
-- **`/api/health` is safer for uptime monitors**: the database check times out after 2 s instead of hanging, and responses are never cached.
+- **`/api/health` is safer for uptime monitors**: the database check times out after 2 s instead of hanging, and responses are never cached. The 503 answer no longer includes a `message` field.
 - **Test messages show the real error**: when sending a test message to a channel fails, the dialog shows why instead of a generic error.
 - **Faster dashboard**: the sidebar shows your projects and the Settings and Billing links immediately instead of popping them in after the page loads, and the Messages and webhook pages download less JavaScript. The project switcher also reflects renamed projects and newly added two-factor methods without a reload.
 - **Pulseward policy settings apply in full** (with the security SDK configured): the per-rule actions (off, monitor, block) set in Pulseward's Policy page now take effect, as do its country allow lists, IP reputation lists (Tor, botnets, Spamhaus) and AI crawler blocking. What a rule on monitor would have blocked shows up in Pulseward.
