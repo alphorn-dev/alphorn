@@ -12,13 +12,19 @@ import { oidcProviderId, sessionSatisfies2FA } from "./two-factor-policy";
 import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
+import { throttleSignIn } from "./sign-in-throttle";
+import { microsoftEmailVerified } from "./microsoft-email";
+import { clientIp } from "../http/client-ip";
+import { enforceRateLimit, RateLimitError } from "../rate-limit";
+import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
 import { effectivePlan } from "../billing/subscription";
 import { truncate } from "@/channels/truncate";
-import { errorLogFields } from "@/channels/errors";
+import { errorLogFields, isExternalDeliveryError } from "@/channels/errors";
 import {
   verificationEmailTemplate,
+  existingAccountEmailTemplate,
   invitationEmailTemplate,
   passwordResetEmailTemplate,
 } from "../email/templates";
@@ -38,6 +44,30 @@ if (
   throw new Error("BETTER_AUTH_SECRET is still the .env.example placeholder. Generate one with: openssl rand -base64 32");
 }
 
+// Warnings only: installs that start today must keep starting.
+if (process.env.NODE_ENV === "production") {
+  if ((process.env.BETTER_AUTH_SECRET ?? "").length < 32) {
+    logger.warn({ component: "auth" }, "BETTER_AUTH_SECRET is shorter than 32 characters. Generate one with: openssl rand -base64 32");
+  }
+  if (!process.env.BETTER_AUTH_URL) {
+    logger.warn({ component: "auth" }, "BETTER_AUTH_URL is not set: verification, reset and invitation links cannot be built");
+  }
+  const smtpVars = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"];
+  const missing = smtpVars.filter((name) => !process.env[name]);
+  if (missing.length > 0 && missing.length < smtpVars.length) {
+    logger.warn(
+      { component: "mailer", missing: missing.join(",") },
+      "SMTP is only partly configured, so no email is sent and users sign up unverified",
+    );
+  }
+  if (!trustedProxies) {
+    logger.warn(
+      { component: "auth" },
+      "TRUSTED_PROXIES is not set: client IPs are taken from X-Forwarded-For / X-Real-IP as sent, so per-IP rate limits only hold if your proxy overwrites them",
+    );
+  }
+}
+
 function requireBaseUrl(): string {
   const url = process.env.BETTER_AUTH_URL;
   if (!url) {
@@ -55,7 +85,9 @@ async function trySendMail(
   html: string,
 ): Promise<void> {
   try {
-    await sendMail(to, subject, html);
+    const messageId = await sendMail(to, subject, html);
+    // Accepted is not delivered: the Message-ID finds the mail in the SMTP provider's log.
+    logger.info({ component: "mailer", label, messageId }, "Email accepted by the SMTP server");
   } catch (err) {
     // Not err.message: SMTP rejections usually quote the recipient address.
     logger.error({ component: "mailer", label, ...errorLogFields(err) }, "Failed to send email");
@@ -106,9 +138,19 @@ async function targetOrgIds(
   ctx: OrgCtx,
   session: { session: Record<string, unknown> },
 ): Promise<string[]> {
-  const body = ctx.body as { organizationId?: unknown; organizationSlug?: unknown } | undefined;
+  const body = ctx.body as
+    | { organizationId?: unknown; organizationSlug?: unknown; invitationId?: unknown }
+    | undefined;
   const query = ctx.query as { organizationId?: unknown; organizationSlug?: unknown } | undefined;
   const str = (v: unknown) => (typeof v === "string" && v ? [v] : []);
+  // cancel-invitation takes only an invitation id and acts on the invitation's project.
+  if (ctx.path === "/organization/cancel-invitation") {
+    const [invitationId] = str(body?.invitationId);
+    const invitation = invitationId
+      ? await prisma.invitation.findUnique({ where: { id: invitationId }, select: { organizationId: true } })
+      : null;
+    return [invitation?.organizationId ?? UNKNOWN_ORG];
+  }
   const ids = [...str(body?.organizationId), ...str(query?.organizationId)];
   for (const slug of [...str(body?.organizationSlug), ...str(query?.organizationSlug)]) {
     const org = await prisma.organization.findUnique({ where: { slug }, select: { id: true } });
@@ -202,6 +244,9 @@ async function assertOrg2FA(ctx: OrgCtx): Promise<void> {
 }
 
 const betterAuthLogger = logger.child({ component: "better-auth" });
+// Better Auth logs these at error, but they are outcomes of a user's own OAuth sign-in that
+// the sign-in page explains, not faults (logger.error becomes a Sentry issue).
+const EXPECTED_OAUTH_OUTCOMES = new Set(["account_not_linked", "signup_disabled"]);
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, {
@@ -214,9 +259,13 @@ export const auth = betterAuth({
       const extra = args.find((a) => a && typeof a === "object" && !(a instanceof Error)) as
         | Record<string, unknown>
         | undefined;
-      const bindings = { ...(extra ?? {}), ...(err ? { error: err } : {}) };
-      const fn = level === "error" ? betterAuthLogger.error
-        : level === "warn" ? betterAuthLogger.warn
+      // `err`: the key Pino serializes Errors under. Not for provider errors (SMTP): their
+      // message usually quotes the recipient address.
+      const errFields = !err ? {} : isExternalDeliveryError(err) ? errorLogFields(err) : { err };
+      const bindings = { ...(extra ?? {}), ...errFields };
+      // warn goes to info: Better Auth warns on every failed sign-in ("Invalid password",
+      // "User not found"), and logger.warn becomes a Sentry issue.
+      const fn = level === "error" && !EXPECTED_OAUTH_OUTCOMES.has(message) ? betterAuthLogger.error
         : level === "debug" ? betterAuthLogger.debug
         : betterAuthLogger.info;
       fn(bindings, message);
@@ -237,6 +286,23 @@ export const auth = betterAuth({
     revokeSessionsOnPasswordReset: true,
     requireEmailVerification: mailerReady,
     ...(mailerReady && {
+      // A sign-up with an address that already has an account answers like a new sign-up, so
+      // the answer reveals nothing; the owner gets this mail instead. Anyone can trigger it
+      // for any address, hence at most one per account and hour.
+      onExistingUserSignUp: async ({ user }) => {
+        try {
+          await enforceRateLimit(`app:existingSignUp:${user.id}`, 1, 60 * 60_000);
+        } catch (err) {
+          if (err instanceof RateLimitError) return;
+          throw err;
+        }
+        await trySendMail(
+          "existing account",
+          user.email,
+          "You already have an account - Alphorn",
+          existingAccountEmailTemplate(requireBaseUrl()),
+        );
+      },
       sendResetPassword: async ({ user, url }) => {
         await trySendMail(
           "password reset",
@@ -288,6 +354,8 @@ export const auth = betterAuth({
       trustedProviders: ["github", "google"],
     },
   },
+  // OAuth callback failures land on the sign-in page (?error=CODE) instead of Better Auth's error page.
+  onAPIError: { errorURL: "/sign-in" },
   socialProviders: {
     ...(process.env.GITHUB_CLIENT_ID && {
       github: {
@@ -306,6 +374,22 @@ export const auth = betterAuth({
         clientId: process.env.MICROSOFT_CLIENT_ID,
         clientSecret: process.env.MICROSOFT_CLIENT_SECRET!,
         tenantId: process.env.MICROSOFT_TENANT_ID || "common",
+        // Sign-up and linking to an existing account by email need an email Microsoft vouches
+        // for. Without one: no user, no link, no session (see accountLinking and the user
+        // create hook); the callback redirects to /sign-in with an error instead.
+        mapProfileToUser: (profile) => {
+          const emailVerified = microsoftEmailVerified(profile);
+          // The reason sign-up or linking gets refused: "absent" = the app registration does
+          // not send the claim, false = the email's domain is not verified in the user's tenant.
+          if (!emailVerified) {
+            logger.info(
+              { component: "auth", xms_edov: String(profile.xms_edov ?? "absent").slice(0, 16) },
+              "Microsoft does not vouch for this account's email",
+            );
+          }
+          return { emailVerified };
+        },
+        requireEmailVerification: true,
       },
     }),
   },
@@ -320,6 +404,8 @@ export const auth = betterAuth({
         // as a recent sign-in, and through the OIDC IdP also for project 2FA requirements
         // (two-factor-policy.ts). Bound to this session, not the user.
         before: async (session, ctx) => {
+          // Pulseward block list, for every sign-in method (./security-hooks.ts).
+          await assertSignInAllowed(session.userId, ctx);
           if (ctx?.path === PASSKEY_SIGN_IN_PATH) {
             return { data: { ...session, secondFactorAt: new Date() } };
           }
@@ -331,25 +417,54 @@ export const auth = betterAuth({
             };
           }
         },
+        after: async (session, ctx) => reportSignIn(session.userId, ctx),
       },
     },
     user: {
       create: {
         // Every account-creating path (email sign-up, social, OIDC) lands here.
-        before: async (user) => {
+        before: async (user, ctx) => {
           if (!(await canCreateUser(user.email))) {
             throw new APIError("FORBIDDEN", {
+              code: "SIGNUP_DISABLED",
               message: "Sign-ups are disabled. Ask an administrator for an invitation.",
             });
           }
+          // requireEmailVerification only withholds the session: the user and the Microsoft
+          // link would still be created, and start working once the address's real owner
+          // verifies it. A Microsoft tenant can assert any email, so create nothing.
+          const provider =
+            ctx?.path && SSO_SIGN_IN_PATHS.includes(ctx.path)
+              ? (ctx.params?.id ?? ctx.body?.provider)
+              : undefined;
+          if (provider === "microsoft" && !user.emailVerified) {
+            throw new APIError("FORBIDDEN", {
+              code: "email_not_verified",
+              message: "Your Microsoft account's email address is not verified.",
+            });
+          }
         },
+        after: async (user, ctx) => reportSignUp(user, ctx),
       },
     },
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      // Pulseward block lists and detection rules (./security-hooks.ts); inert without a key.
+      await securityBefore(ctx);
+
       // Pending sessions, passkey names, wrong-code limit (./second-factor-hooks.ts).
       await secondFactorBefore(ctx);
+
+      if (ctx.path === "/sign-in/email") {
+        const email = ctx.body?.email;
+        if (typeof email === "string") {
+          // The same client IP as the other rate limits (TRUSTED_PROXIES, see .env.example).
+          const ip = clientIp(ctx.headers?.get("x-forwarded-for"), ctx.headers?.get("x-real-ip"));
+          await throttleSignIn(email, ip);
+        }
+        return;
+      }
 
       if (ctx.path === "/sign-up/email") {
         const email = ctx.body?.email as string | undefined;
@@ -390,7 +505,10 @@ export const auth = betterAuth({
     }),
     // Marks a session verified, resets the wrong-code count, signs out other sessions when a
     // factor is removed (./second-factor-hooks.ts).
-    after: createAuthMiddleware(secondFactorAfter),
+    after: createAuthMiddleware(async (ctx) => {
+      await secondFactorAfter(ctx);
+      await securityAfter(ctx);
+    }),
   },
   plugins: [
     organization({

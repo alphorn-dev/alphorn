@@ -20,6 +20,7 @@ import { ArrowLeft, RefreshCw } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { WebhookHostHint, webhookConflict as isWebhookConflict } from "@/components/webhook-host-hint";
 
 interface ChannelData {
@@ -75,7 +76,7 @@ export default function EditChannelForm({
     e.preventDefault();
     setSaving(true);
     try {
-      await updateChannel(initialChannel.id, { name, config, enabled });
+      unwrap(await updateChannel(initialChannel.id, { name, config, enabled }));
       toast.success("Channel updated");
       // Stay here so the saved config can be checked with "Send test message".
       router.refresh();
@@ -89,7 +90,7 @@ export default function EditChannelForm({
   async function handleTest() {
     setTesting(true);
     try {
-      await testChannel(initialChannel.id);
+      unwrap(await testChannel(initialChannel.id));
       toast.success("Test message sent successfully");
     } catch (err) {
       showError(err, "Test failed");
@@ -101,7 +102,7 @@ export default function EditChannelForm({
   async function handleDelete() {
     setDeleting(true);
     try {
-      await deleteChannel(initialChannel.id);
+      unwrap(await deleteChannel(initialChannel.id));
       toast.success("Channel deleted");
       router.push("/channels");
     } catch (err) {
@@ -184,7 +185,7 @@ export default function EditChannelForm({
                   confirmLabel="Regenerate URL"
                   onConfirm={async () => {
                     try {
-                      setPublicId(await regenerateChannelPublicId(initialChannel.id));
+                      setPublicId(unwrap(await regenerateChannelPublicId(initialChannel.id)));
                       setConnectionCount(0);
                       toast.success("Stream URL regenerated");
                     } catch (err) {

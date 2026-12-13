@@ -1,0 +1,72 @@
+# Changelog
+
+All notable user-facing changes to Alphorn are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). `pnpm release X.Y.Z` moves the `Unreleased` entries under the new version, and the GitHub release uses that section as its notes.
+
+## [Unreleased]
+
+### Added
+
+- **Email when someone signs up with an address that already has an account**: the sign-up page still answers as for a new account, so it does not reveal which addresses are registered, but the account's owner now gets an email saying they already have an account, with links to sign in or reset the password (at most one per hour). Needs SMTP.
+- **System emails leave a trace in the log**: every verification, password reset and invitation email the SMTP server accepts is logged with its Message-ID (no address), so a mail that never arrives can be looked up at the SMTP provider. A partly configured SMTP setup (some `SMTP_*` variables missing) now warns at startup instead of silently sending nothing; a Microsoft sign-in refused for an unverified email logs the reason.
+- **Pulseward notifications are recognized**: webhooks from Pulseward (through its Alphorn channel or its generic webhook) get a proper title, message, priority and tags in `auto` extract mode.
+- **Optional monitoring for self-hosters**: Sentry tracing (`SENTRY_TRACES_SAMPLE_RATE`), OpenTelemetry (`OTEL_EXPORTER_OTLP_ENDPOINT`), the Pulseward security SDK and uptime heartbeats for the delivery and retention sweeps. Everything is off unless configured, see `.env.example`.
+- **Standalone SSE server ships in the Docker image**: run the image with `MODE=sse` to serve live SSE streams from a dedicated process. It listens on `SSE_PORT` (default 4000), accepts both `/stream/<id>` and `/api/stream/<id>` (so a load balancer can forward `/api/stream/*` unchanged) and has a `/health` endpoint. `pnpm sse-server` now builds and runs the same bundle.
+- **Health check reports a stalled delivery queue**: `/api/health` now includes `deliveries: "ok" | "stalled"` (a delivery not picked up within 5 minutes). It stays 200 by default; `/api/health?deep=1` returns 503 when deliveries are stalled, so an uptime monitor can detect a worker process that is down. A worker that is running but stuck is not detected.
+- **Optional egress proxy in docker-compose**: a ready-to-uncomment smokescreen service. Without `EGRESS_PROXY_URL`, channel URLs are fetched directly and can reach addresses inside your network.
+
+### Changed
+
+- **Production logs are readable**: each log line is still one JSON object, but `level` is now a name (`"info"`, `"error"`) instead of a number and `time` an ISO timestamp instead of epoch milliseconds. If you filter logs on the numeric level, switch to the names. For colored output pipe the logs through `pino-pretty`.
+- **`/api/health` is safer for uptime monitors**: the database check times out after 2 s instead of hanging, and responses are never cached.
+- **Test messages show the real error**: when sending a test message to a channel fails, the dialog shows why instead of a generic error.
+- **Faster dashboard**: the sidebar shows your projects and the Settings and Billing links immediately instead of popping them in after the page loads, and the Messages and webhook pages download less JavaScript. The project switcher also reflects renamed projects and newly added two-factor methods without a reload.
+- **Pulseward policy settings apply in full** (with the security SDK configured): the per-rule actions (off, monitor, block) set in Pulseward's Policy page now take effect, as do its country allow lists, IP reputation lists (Tor, botnets, Spamhaus) and AI crawler blocking. What a rule on monitor would have blocked shows up in Pulseward.
+- **Incoming tags are limited to 20 per message, 50 characters each**: tags from the JSON body, a tags template and the `X-Tags` header are trimmed, deduplicated and capped, like test messages from the UI.
+- **Filters accept priorities 1 to 5 and at most 20 tags of 50 characters**: saving a filter outside these limits shows a validation error. Filters you already saved keep working.
+- **Connecting GitHub asks for confirmation**: after installing the Alphorn GitHub App, or from the Connect button, you confirm which project the installation is connected to before anything is linked.
+- **Startup warnings for weak configuration**: in production Alphorn logs a warning when `BETTER_AUTH_SECRET` is shorter than 32 characters, when `BETTER_AUTH_URL` is unset, or when `TRUSTED_PROXIES` is unset (client IPs are then taken from proxy headers as sent).
+- **Less noise in error tracking**: wrong passwords and unknown accounts are logged at info level instead of creating warnings. A Pulseward key that the platform rejects is now logged as a warning.
+
+### Fixed
+
+- **Errors show their real reason**: saving webhooks and channels, resending deliveries, billing, project settings, members, invitations and profile changes now show the actual message (for example "Channel limit reached", "Invite link has expired", "User is already a member") instead of a generic "Failed to ..." toast. The channel Test button shows the provider's error (for example an invalid token).
+- **The standalone worker exits with an error code after a fatal error**: a failed startup or an uncaught error now exits with code 1, so restart policies bring the worker back instead of it exiting 0 or running on in a broken state.
+- **Worker errors outside the channel send are logged**: database errors while processing a delivery reached neither the logs nor Sentry before.
+- **Far fewer duplicate delivery jobs from the recovery sweep**: with several worker instances or a queue backlog, the same deliveries were re-queued every minute, using up retry attempts without backoff. Each delivery is now re-queued by one instance, at most once per 15 minutes.
+- **Resent deliveries no longer stay "Pending" forever** when queueing them failed: the sweep picks them up again (after 2 minutes when resent from Failed, otherwise within about 20).
+- **Deliveries of a deleted project no longer retry and log errors.**
+- **Webhook config cache recovers after a database restart**: if one reconnect attempt failed, cross-instance cache invalidation stayed off until the next restart. It now retries every 60 seconds.
+- **Malformed JSON no longer causes server errors**: bodies with hidden NUL characters, broken Unicode escapes, out-of-range numbers or nesting deeper than 64 levels are cleaned up or rejected with 400 instead of failing with a 500. A body that had to be cleaned up is stored re-serialized, so integers above 2^53 in it are rounded.
+- **Plain-text webhooks are forwarded as text again**: the Forward channel sent `{}` instead of the message text for non-JSON bodies, and the Webhook channel no longer sends an empty `payload: {}` for them.
+- **Forward channel headers you configure always win** over headers from the sender, in any letter case.
+- **Failure notifications no longer show "Message: null"** for messages without a title.
+- **Correct version in error reports**: the worker and the SSE server in the Docker image report the image version to Sentry instead of "dev", and the "Error ID" on the error page can be searched in Sentry.
+- **Errors during shutdown reach Sentry**: the worker (standalone, or embedded with `MODE=all` in the Docker image) and the SSE server wait briefly for queued reports before exiting, and the SSE server closes its connections cleanly.
+- **Instance configuration problems (SSE server settings) and database errors raise operator alerts** instead of being logged like a provider failure.
+- **Authentication library errors are logged with their details** instead of an empty object.
+- **Signing in returns you to the exact page you asked for**, including filters and other URL parameters.
+- **Connecting GitHub can no longer exceed the plan's webhook limit** when started twice at once, and no longer shows "webhook limit reached" when the limit was not the cause.
+- **A retention override of -1 or 0 means unlimited** (hosted only): it previously deleted all messages of the project on the next retention sweep.
+
+### Security
+
+- Credentials in outgoing URLs (channel webhooks with tokens in the path or query) are stripped before they reach error reports and traces.
+- **Clear message for blocked accounts**: a user blocked in Pulseward now sees "Sign-in is not allowed for this account" on the sign-in page instead of a misleading "Too many attempts". Social and OIDC sign-ins that fail (a blocked account, or sign-ups disabled) return to the sign-in page with that message instead of showing a bare error.
+- **Pulseward account actions take effect** (with the security SDK configured): a blocked account is signed out on its next request and cannot sign in again with any method (password, passkey, social, OIDC), and "Require new sign-in" ends the account's current sessions once.
+- **Webhook, channel and project actions are strictly scoped to your project**: every request argument is validated before use. A malformed request could previously remove the channel links of webhooks in other projects.
+- **SMTP never sends credentials without TLS**: with a username or password set, Alphorn now requires TLS (implicit on 465, STARTTLS otherwise) for both system mail and the SMTP channel. If you authenticate against a plaintext-only server on port 25 or 2525, sends fail until you enable STARTTLS or move to 465 or 587.
+- **Sentry no longer receives request bodies, headers, cookies, query strings or client IP addresses**: the Sentry SDK collects these by default, and with tracing on that could include webhook payloads and sign-in passwords. Collection is switched off and anything that still arrives is stripped. Invite, password-reset and OAuth tokens are also redacted from the request path in server error reports.
+- **Outgoing requests to your channel URLs no longer carry Sentry trace headers** (environment, release, public key). With OpenTelemetry enabled, set `OTEL_PROPAGATORS=none` to stop `traceparent` headers as well.
+- **Microsoft sign-in requires a verified email**: a Microsoft account can only sign up, or sign in to an existing account with the same email, when Microsoft vouches for its email address, so nobody can claim someone else's address through their own Microsoft tenant. Personal Microsoft accounts work as before. For work accounts (Microsoft 365) add the optional ID-token claims `email` and `xms_edov` to the app registration; without `xms_edov` those users see "email address is not verified". Accounts already linked to Microsoft keep working.
+- **Password sign-in is limited per account**: within 10 minutes, at most 10 attempts for the same email from one IP address and 50 from all addresses together. Further attempts are refused for the rest of the window.
+- **The project 2FA requirement covers cancelling invitations**: the check now uses the invitation's own project.
+- **Connecting GitHub can no longer be started by another site**: the connection starts from a confirmation button instead of a link.
+- **Templates cannot exhaust memory**: template output is capped while it is built (title 200, message 4,000 characters).
+- **Fewer request headers are stored, forwarded and visible to templates**: session, JWT, signature, passphrase, client-IP and method-override headers, and Alphorn's own internal request headers, are no longer stored with messages or replayed by the Forward channel. Templates' `$headers` follows the same rules, so `{$headers.host}` now renders empty.
+- **Deleted channels no longer keep their credentials**: deleting a channel erases its stored configuration while delivery history stays.
+- **Webhook requests are no longer buffered before they reach the receiver**: incoming webhooks go straight to the receiver and its size limit, and other request bodies are cut off at 2 MB instead of 10 MB.
+- **Stricter browser headers**: responses no longer name the framework, and camera, microphone and location access are turned off. Passkeys keep working.
+- **Plan limits hold under parallel requests**: creating webhooks or channels in parallel can no longer exceed the plan's limit.
+- **Checkout can no longer be linked to another project** (hosted only).
+- **One-click installs encrypt channel credentials**: the Render, Coolify and Dokploy templates generate an `ENCRYPTION_KEY` for new installs. Back it up: losing it makes stored channel credentials unreadable. The Render database now accepts internal connections only.
+- **Provider error text is no longer exported to tracing spans on retries.**

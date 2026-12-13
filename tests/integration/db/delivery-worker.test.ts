@@ -57,7 +57,7 @@ describe("handleDelivery - worker integration", () => {
     const { deliveryId } = await createDeliveryFixture();
     setTestChannelBehavior({ kind: "transient", message: "gateway 502" });
 
-    await expect(handleDelivery({ deliveryId })).rejects.toThrow("gateway 502");
+    await expect(handleDelivery({ deliveryId })).rejects.toThrow(/^Delivery failed: Error$/); // the provider response only lands in lastError
 
     const row = await getDelivery(deliveryId);
     expect(row.status).toBe("FAILED");
@@ -115,10 +115,11 @@ describe("handleDelivery - worker integration", () => {
     expect(testChannelCalls()).toHaveLength(0);
   });
 
-  it("throws when the deliveryId does not exist", async () => {
+  it("drops the job without throwing when the delivery was deleted", async () => {
+    // Cascade-deleted with its project or account: a pg-boss retry would not help.
     await expect(
       handleDelivery({ deliveryId: "00000000-0000-0000-0000-000000000000" }),
-    ).rejects.toThrow(/not found/);
+    ).resolves.toBeUndefined();
   });
 
   it("propagates the trace context argument into the channel call", async () => {

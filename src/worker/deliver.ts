@@ -23,13 +23,11 @@ export const CHANNEL_RATE_LIMITS_PER_MIN: Record<string, number> = {
   discord: 50, // Discord webhooks ~5/s, kept conservative
 };
 
-// Retry window: a delivery older than this is never sent, no matter what
-// state it is in or when its job arrives. Shared with the sweep in ./sweep.ts.
-export const MAX_DELIVERY_AGE_MS = 24 * 60 * 60 * 1000;
+export { MAX_DELIVERY_AGE_MS, isWithinRetryWindow } from "./retry-window";
+import { MAX_DELIVERY_AGE_MS } from "./retry-window";
 
-export function isWithinRetryWindow(createdAt: Date): boolean {
-  return createdAt.getTime() >= Date.now() - MAX_DELIVERY_AGE_MS;
-}
+/** The sanitized error thrown to pg-boss for a retry: handleDelivery has already logged it. */
+export class DeliveryRetryError extends Error {}
 
 export interface DeliveryJobData {
   deliveryId: string;
@@ -70,9 +68,10 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
       where: { id: data.deliveryId },
       select: { status: true },
     });
+    // Deleted with its project or account: nothing to send, and a retry would not change that.
     if (!existing) {
-      logger.error("Delivery not found");
-      throw new Error(`Delivery ${data.deliveryId} not found`);
+      logger.info("Delivery not found - deleted, job dropped");
+      return;
     }
     logger.info(
       { status: existing.status },
@@ -90,8 +89,8 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
   });
 
   if (!delivery) {
-    logger.error("Delivery not found after claim");
-    throw new Error(`Delivery ${data.deliveryId} not found`);
+    logger.info("Delivery deleted after claim - job dropped");
+    return;
   }
 
   const jobLogger = logger.child({
@@ -221,17 +220,19 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
     const external = isExternalDeliveryError(err);
 
     if (permanent) {
-      jobLogger[external ? "info" : "error"]({ ...errorLogFields(err), attempts: updated.attempts }, "Delivery permanently failed (non-retryable)");
+      jobLogger[external ? "info" : "error"]({ ...errorLogFields(err), ...(!external && { err }), attempts: updated.attempts }, "Delivery permanently failed (non-retryable)");
       await notifyFailure({ ...delivery, ...updated });
       return;
     }
 
     if (updated.attempts >= MAX_RETRIES) {
-      jobLogger[external ? "info" : "error"]({ ...errorLogFields(err), attempts: updated.attempts, maxRetries: MAX_RETRIES }, "Delivery permanently failed");
+      jobLogger[external ? "info" : "error"]({ ...errorLogFields(err), ...(!external && { err }), attempts: updated.attempts, maxRetries: MAX_RETRIES }, "Delivery permanently failed");
       await notifyFailure({ ...delivery, ...updated });
     } else {
-      jobLogger[external ? "info" : "warn"]({ ...errorLogFields(err), attempts: updated.attempts }, "Delivery failed, will retry");
-      throw err;
+      jobLogger[external ? "info" : "warn"]({ ...errorLogFields(err), ...(!external && { err }), attempts: updated.attempts }, "Delivery failed, will retry");
+      // pg-boss records the thrown error on its OTel span: the provider's response stays in
+      // Delivery.lastError, the span only gets the error name.
+      throw new DeliveryRetryError(`Delivery failed: ${errorLogFields(err).errorName}`);
     }
   }
 }

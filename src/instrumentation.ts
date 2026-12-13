@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
 import { APP_VERSION } from "@/lib/version";
-import { scrubBreadcrumb, scrubSpan } from "@/lib/sentry-scrub";
+import { sentryScrubOptions } from "@/lib/sentry-scrub";
 
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
@@ -8,13 +8,15 @@ export async function register() {
   if (process.env.SENTRY_DSN) {
     Sentry.init({
       dsn: process.env.SENTRY_DSN,
-      tracesSampleRate: parseFloat(
-        process.env.SENTRY_TRACES_SAMPLE_RATE || "0.1"
-      ),
+      // Unset = no tracing (Pulseward/GlitchTip drop transactions anyway).
+      tracesSampleRate: process.env.SENTRY_TRACES_SAMPLE_RATE
+        ? parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE)
+        : undefined,
       environment: process.env.SENTRY_ENVIRONMENT || "production",
       release: APP_VERSION,
-      beforeBreadcrumb: scrubBreadcrumb,
-      beforeSendSpan: scrubSpan,
+      // otel.mjs owns the tracer provider when OpenTelemetry is on (one provider per process).
+      enableOpenTelemetrySetup: !process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
+      ...sentryScrubOptions,
     });
   }
 

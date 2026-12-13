@@ -40,18 +40,20 @@ registerChannel({
       ? JSON.stringify(notification.payload)
       : notification.message;
     const original = notification.headers ?? {};
+    // Case-insensitive merge: configured headers replace forwarded ones.
+    const merged = new Map<string, [string, string]>();
+    const put = (k: string, v: string) => merged.set(k.toLowerCase(), [k, v]);
+    for (const [k, v] of Object.entries(original)) put(k, v);
+    if (!merged.has("content-type")) {
+      put("content-type", notification.payload ? "application/json" : "text/plain; charset=utf-8");
+    }
+    for (const [k, v] of Object.entries(headers)) put(k, v);
+    for (const [k, v] of Object.entries(traceHeaders(context.trace))) put(k, v);
 
     const res = await fetchWithTimeout(url, {
       method,
-      headers: {
-        ...original,
-        "content-type":
-          original["content-type"] ??
-          (notification.payload ? "application/json" : "text/plain; charset=utf-8"),
-        ...headers,
-        // Last, so neither the original request nor custom headers can drop it.
-        ...traceHeaders(context.trace),
-      },
+      // Trace header is put last, so neither the original request nor custom headers can drop it.
+      headers: Object.fromEntries(merged.values()),
       body,
     });
     await throwIfNotOk(res, "Forward");

@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 
 export function ProjectSettings({ name }: { name: string }) {
   const [projectName, setProjectName] = useState(name);
@@ -22,7 +23,7 @@ export function ProjectSettings({ name }: { name: string }) {
   async function handleSave() {
     setSaving(true);
     try {
-      await updateProjectName(projectName);
+      unwrap(await updateProjectName(projectName));
       toast.success("Project name updated");
     } catch (err) {
       showError(err, "Failed to update");

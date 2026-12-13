@@ -15,7 +15,7 @@ export interface EffectiveLimits {
   messages: number | null; // null = unlimited
   webhooks: number | null;
   channels: number | null;
-  retentionDays: number;
+  retentionDays: number | null; // null = keep forever
 }
 
 const PLANS: Record<PlanId, PlanLimits> = {
@@ -87,7 +87,12 @@ export function resolveEffectiveLimits(
     messages,
     webhooks: resolve(base.webhooks, overrides.overrideWebhookLimit),
     channels: resolve(base.channels, overrides.overrideChannelLimit),
-    retentionDays: overrides.overrideRetentionDays ?? base.retentionDays,
+    // Any override <= 0 keeps messages forever: 0 or -1 as a day count would
+    // put the retention cutoff in the future and delete everything.
+    retentionDays:
+      overrides.overrideRetentionDays != null && overrides.overrideRetentionDays <= 0
+        ? null
+        : (overrides.overrideRetentionDays ?? base.retentionDays),
   };
 }
 

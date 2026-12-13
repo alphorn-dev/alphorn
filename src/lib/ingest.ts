@@ -14,6 +14,78 @@ import {
   readBodyWithLimit,
 } from "@/lib/http/body-limit";
 
+// Postgres jsonb is stricter than JSON.parse: no U+0000, no lone surrogates,
+// no Infinity, numeric exponents within +-1000, and very deep input would make
+// JSON.stringify throw. Caller input must end in a 400 or 201, never a 500.
+const MAX_JSON_DEPTH = 64;
+// Number literals V8 reads fine but jsonb rejects: exponents beyond +-1000
+// (1e-2000 parses to 0) and very long digit runs. Can match inside strings
+// too: a false positive only costs a re-serialize. The lookbehind tries each
+// digit run once; without it a body of 299-digit runs costs ~300 steps per digit.
+const SUSPECT_NUMBER = /(?<!\d)\d{300}|[:,[]\s*-?[\d.]+[eE][+-]?\d{4}/;
+
+// Escapes jsonb rejects (NUL, lone surrogates) can survive in the raw text even when the
+// parsed body is clean: a duplicate key's earlier value is dropped by JSON.parse.
+const SUSPECT_ESCAPE = /\\u0000|\\u[dD][89a-fA-F]/;
+
+class UnstorableJsonError extends Error {}
+
+function cleanString(value: string): string {
+  const s = value.includes("\u0000") ? value.replaceAll("\u0000", "") : value;
+  return s.isWellFormed() ? s : s.toWellFormed();
+}
+
+/**
+ * One bounded walk over the parsed body: strips U+0000 and repairs lone
+ * surrogates in keys and strings (in place), rejects non-finite numbers and
+ * nesting deeper than MAX_JSON_DEPTH. Returns whether anything changed.
+ */
+function sanitizeParsedBody(body: Record<string, unknown>): boolean {
+  let changed = false;
+  const visit = (value: unknown, depth: number): unknown => {
+    if (typeof value === "string") {
+      const clean = cleanString(value);
+      if (clean !== value) changed = true;
+      return clean;
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw new UnstorableJsonError("JSON body contains a number out of range");
+      }
+      return value;
+    }
+    if (value === null || typeof value !== "object") return value;
+    if (depth >= MAX_JSON_DEPTH) {
+      throw new UnstorableJsonError("JSON body is nested too deeply");
+    }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) value[i] = visit(value[i], depth + 1);
+      return value;
+    }
+    const obj = value as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      const child = visit(obj[key], depth + 1);
+      const cleanKey = cleanString(key);
+      if (cleanKey !== key) {
+        changed = true;
+        delete obj[key];
+        // defineProperty: a cleaned key may spell "__proto__".
+        Object.defineProperty(obj, cleanKey, {
+          value: child,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else if (child !== obj[key]) {
+        obj[key] = child;
+      }
+    }
+    return obj;
+  };
+  visit(body, 0);
+  return changed;
+}
+
 /**
  * Shared receiver pipeline after the caller has authenticated the request:
  * quota, body parsing, extraction, filters, persist + enqueue. Used by the
@@ -75,12 +147,10 @@ export async function ingestWebhook({
     }
   }
 
-  // Postgres rejects U+0000 in text and jsonb (both the raw byte and the JSON
-  // escape "\\u0000"), which would 500 after the quota was consumed. Strip
-  // both forms up front so every derived value (title, message, payload) is
-  // safe to persist. This also strips the 6-char text "\\u0000" from an
-  // escaped backslash sequence, which is practically never legitimate content.
-  rawBody = rawBody.replace(/\u0000|\\u0000/g, "");
+  // Postgres rejects U+0000 in text and jsonb. Strip the raw byte up front (a
+  // JSON string can't contain it unescaped either); the escaped form is
+  // handled after parsing by sanitizeParsedBody.
+  rawBody = rawBody.replaceAll("\u0000", "");
 
   const contentType = req.headers.get("content-type") || "";
   let title: string | null;
@@ -90,7 +160,8 @@ export async function ingestWebhook({
   let payload: Record<string, unknown> | null;
   // Reuse the raw request text for the jsonb insert instead of re-serializing
   // the parsed object. Only safe when payload is exactly JSON.parse(rawBody)
-  // (a plain object) - set alongside payload in the JSON branch only.
+  // (a plain object) that sanitizeParsedBody left untouched and that has no
+  // suspect number literals - set alongside payload in the JSON branch only.
   let payloadJson: string | undefined;
 
   // Any "json" content type (incl. application/*+json) is parsed as JSON, and
@@ -126,6 +197,17 @@ export async function ingestWebhook({
     }
   }
 
+  let bodyChanged = false;
+  if (body) {
+    try {
+      bodyChanged = sanitizeParsedBody(body);
+    } catch (err) {
+      if (!(err instanceof UnstorableJsonError)) throw err;
+      logger.info({ webhookId: webhook.id }, err.message);
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+  }
+
   const headers: Record<string, string> = {};
   req.headers.forEach((value, key) => {
     headers[key] = value;
@@ -149,9 +231,12 @@ export async function ingestWebhook({
     priority = extracted.priority;
     tags = extracted.tags;
     payload = body;
-    payloadJson = rawBody;
+    payloadJson =
+      bodyChanged || SUSPECT_NUMBER.test(rawBody) || SUSPECT_ESCAPE.test(rawBody)
+        ? JSON.stringify(body)
+        : rawBody;
   } else {
-    const extracted = extractFromText(rawBody, req.headers);
+    const extracted = extractFromText(rawBody.toWellFormed(), req.headers);
     title = extracted.title;
     messageText = extracted.message;
     priority = extracted.priority;

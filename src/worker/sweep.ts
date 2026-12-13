@@ -1,20 +1,59 @@
 import { prisma } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { MAX_DELIVERY_AGE_MS, MAX_RETRIES } from "./deliver";
 import { logger as rootLogger } from "@/lib/logger";
+import { heartbeat } from "@/lib/heartbeat";
 
 const logger = rootLogger.child({ component: "worker", task: "sweep" });
 
 const SWEEP_INTERVAL_MS = 60_000;
-const REENQUEUE_AFTER_MS = 120_000;  // re-enqueue undelivered deliveries after 2 min
+const REENQUEUE_AFTER_MS = 120_000;  // first re-enqueue of a row resent from FAILED, idle for 2 min
 const STALE_AFTER_MS = 300_000;      // mark as STALE after 5 min - shown as undelivered
-const REENQUEUE_PACE_MS = 900_000;   // re-enqueue a given row at most once per 15 min
+const REENQUEUE_PACE_MS = 900_000;   // after that, re-enqueue a given row at most once per 15 min
+const SWEEP_BATCH = 500;
 const PROCESSING_STUCK_MS = 600_000; // pg-boss job expiry is 300s (expireInSeconds in
                                      // ./index.ts) - 10 min is safely past any live job
 const STUCK_FAILED_AFTER_MS = 600_000; // 10 min - safely past pg-boss's 30s-with-backoff
                                        // retry cadence, so live retries are not disturbed
 
 const EXPIRED_ERROR = "Expired: undelivered after 24 hours";
+const REENQUEUED_NOTE = "Re-enqueued by sweep";
+
+const claimSelect = {
+  id: true,
+  createdAt: true,
+  message: { select: { webhook: { select: { publicId: true } } } },
+} as const;
+
+/**
+ * Pick up to SWEEP_BATCH rows matching `where` and mark them with `data` in one
+ * UPDATE that repeats the filter. `data` must make the filter false: Postgres
+ * re-checks the WHERE on rows another instance updated meanwhile, so each row
+ * is returned to one sweep only, and the next tick does not pick it again.
+ */
+async function claimRows(where: Prisma.DeliveryWhereInput, data: Prisma.DeliveryUpdateManyMutationInput) {
+  const candidates = await prisma.delivery.findMany({ where, select: { id: true }, take: SWEEP_BATCH });
+  if (candidates.length === 0) return [];
+  return prisma.delivery.updateManyAndReturn({
+    where: { ...where, id: { in: candidates.map((d) => d.id) } },
+    data,
+    select: claimSelect,
+  });
+}
+
+// Reconstruct the loop-detection trace from this webhook's publicId (the
+// same trace a fresh direct ingest here would sign). Upstream cross-instance
+// hops from the original request header are not persisted, so a re-enqueued
+// row starts hop-counting from this webhook only. That is acceptable for the
+// rare orphan/stuck-recovery path.
+async function enqueue(rows: { id: string; message: { webhook: { publicId: string } } }[]) {
+  const queue = await getQueue();
+  await queue.insert(
+    DELIVERY_QUEUE,
+    rows.map((d) => ({ data: { deliveryId: d.id, trace: [d.message.webhook.publicId] } })),
+  );
+}
 
 /**
  * Periodically find deliveries stuck in the pipeline (never picked up, or
@@ -28,8 +67,11 @@ export function startSweep() {
       await recoverStuckProcessing();
       await recoverLostFailedDeliveries();
       await expireUndeliveredDeliveries();
+      // Every worker instance pings: the monitor stays up while at least one worker runs.
+      void heartbeat(process.env.HEARTBEAT_SWEEP_URL, "success");
     } catch (err) {
       logger.error({ err }, "Sweep failed");
+      void heartbeat(process.env.HEARTBEAT_SWEEP_URL, "fail", "Sweep failed");
     }
   }, SWEEP_INTERVAL_MS);
 
@@ -64,51 +106,34 @@ async function markStaleDeliveries() {
 }
 
 /**
- * Deliveries PENDING or STALE with 0 attempts, older than 2 minutes but within
- * the 24h retry window, get re-enqueued - the pg-boss insert failed at
- * creation, or the job was lost/expired during worker downtime. Paced: only
- * rows last touched over 15 minutes ago are picked, and the lastError note
- * below bumps updatedAt so the same row is not re-enqueued every sweep tick.
+ * Deliveries PENDING or STALE that no job is going to pick up get re-enqueued
+ * while within the 24h retry window: the pg-boss insert failed at creation or
+ * after a resend, or the job was lost/expired during worker downtime. A row
+ * resent from FAILED (attempts > 0, lastError cleared) is re-enqueued once it
+ * has been idle for 2 minutes. Everything else, including fresh rows, at most
+ * once per 15 minutes: such a row may just be waiting in a queue backlog or
+ * for its throttle delay, and a second job would retry a transient failure
+ * without backoff. The "Re-enqueued by sweep" note bumps updatedAt.
  */
 async function reenqueueOrphanedDeliveries() {
   const reenqueueThreshold = new Date(Date.now() - REENQUEUE_AFTER_MS);
   const maxAgeThreshold = new Date(Date.now() - MAX_DELIVERY_AGE_MS);
   const paceThreshold = new Date(Date.now() - REENQUEUE_PACE_MS);
 
-  const orphaned = await prisma.delivery.findMany({
-    where: {
+  const orphaned = await claimRows(
+    {
       status: { in: ["PENDING", "STALE"] },
-      attempts: 0,
-      createdAt: {
-        lt: reenqueueThreshold,
-        gte: maxAgeThreshold,
-      },
-      updatedAt: { lt: paceThreshold },
+      createdAt: { gte: maxAgeThreshold },
+      OR: [
+        { attempts: { gt: 0 }, lastError: null, updatedAt: { lt: reenqueueThreshold } },
+        { updatedAt: { lt: paceThreshold } },
+      ],
     },
-    select: { id: true, message: { select: { webhook: { select: { publicId: true } } } } },
-    take: 500,
-  });
-
+    { lastError: REENQUEUED_NOTE, updatedAt: new Date() },
+  );
   if (orphaned.length === 0) return;
 
-  const queue = await getQueue();
-  // Reconstruct the loop-detection trace from this webhook's publicId (the
-  // same trace a fresh direct ingest here would sign). Upstream
-  // cross-instance hops from the original request header are not persisted, so
-  // a re-enqueued orphan starts hop-counting from this webhook only. That is
-  // acceptable for the rare orphan/stuck-recovery path.
-  await queue.insert(
-    DELIVERY_QUEUE,
-    orphaned.map((d) => ({
-      data: { deliveryId: d.id, trace: [d.message.webhook.publicId] },
-    })),
-  );
-
-  await prisma.delivery.updateMany({
-    where: { id: { in: orphaned.map((d) => d.id) } },
-    data: { lastError: "Re-enqueued by sweep" },
-  });
-
+  await enqueue(orphaned);
   logger.info({ count: orphaned.length }, "Re-enqueued orphaned deliveries");
 }
 
@@ -122,40 +147,14 @@ async function recoverStuckProcessing() {
   const stuckThreshold = new Date(Date.now() - PROCESSING_STUCK_MS);
   const maxAgeThreshold = new Date(Date.now() - MAX_DELIVERY_AGE_MS);
 
-  const stuck = await prisma.delivery.findMany({
-    where: {
-      status: "PROCESSING",
-      updatedAt: { lt: stuckThreshold },
-    },
-    select: {
-      id: true,
-      createdAt: true,
-      message: { select: { webhook: { select: { publicId: true } } } },
-    },
-    take: 500,
-  });
-
+  const stuck = await claimRows(
+    { status: "PROCESSING", updatedAt: { lt: stuckThreshold } },
+    { status: "FAILED", lastError: "Worker crashed or job expired mid-delivery" },
+  );
   if (stuck.length === 0) return;
 
-  await prisma.delivery.updateMany({
-    where: { id: { in: stuck.map((d) => d.id) }, status: "PROCESSING" },
-    data: {
-      status: "FAILED",
-      lastError: "Worker crashed or job expired mid-delivery",
-    },
-  });
-
   const retryable = stuck.filter((d) => d.createdAt >= maxAgeThreshold);
-  if (retryable.length > 0) {
-    const queue = await getQueue();
-    // Reconstruct the trace from this webhook's publicId (see R6 note above).
-    await queue.insert(
-      DELIVERY_QUEUE,
-      retryable.map((d) => ({
-        data: { deliveryId: d.id, trace: [d.message.webhook.publicId] },
-      })),
-    );
-  }
+  if (retryable.length > 0) await enqueue(retryable);
 
   logger.warn({ count: stuck.length, reenqueued: retryable.length }, "Recovered stuck PROCESSING deliveries");
 }
@@ -175,28 +174,20 @@ async function recoverLostFailedDeliveries() {
   const stuckThreshold = new Date(Date.now() - STUCK_FAILED_AFTER_MS);
   const maxAgeThreshold = new Date(Date.now() - MAX_DELIVERY_AGE_MS);
 
-  const lost = await prisma.delivery.findMany({
-    where: {
+  // Bumping updatedAt (lastError keeps the provider's error for the UI) holds
+  // the row back for another 10 minutes while its new job waits in a backlog.
+  const lost = await claimRows(
+    {
       status: "FAILED",
       attempts: { lt: MAX_RETRIES },
       updatedAt: { lt: stuckThreshold },
       createdAt: { gte: maxAgeThreshold },
     },
-    select: { id: true, message: { select: { webhook: { select: { publicId: true } } } } },
-    take: 500,
-  });
-
+    { updatedAt: new Date() },
+  );
   if (lost.length === 0) return;
 
-  const queue = await getQueue();
-  // Reconstruct the trace from this webhook's publicId (see R6 note above).
-  await queue.insert(
-    DELIVERY_QUEUE,
-    lost.map((d) => ({
-      data: { deliveryId: d.id, trace: [d.message.webhook.publicId] },
-    })),
-  );
-
+  await enqueue(lost);
   logger.warn({ count: lost.length }, "Re-enqueued lost FAILED deliveries");
 }
 

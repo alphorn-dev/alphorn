@@ -6,8 +6,9 @@ Templates we maintain for PaaS catalogs. All of them use the same image
 
 **Releasing:** `pnpm release X.Y.Z` pins the version in `render.yaml`,
 `deploy/dokploy/alphorn/{docker-compose.yml,meta.json}` and
-`deploy/coolify/alphorn.yaml`, commits, tags `vX.Y.Z` and pushes (after a
-confirmation). Afterwards, update the image tag in the Railway template in the dashboard.
+`deploy/coolify/alphorn.yaml`, moves the `Unreleased` entries of `CHANGELOG.md`
+under `## [X.Y.Z]` (refuses if there are none), commits, tags `vX.Y.Z` and
+pushes (after a confirmation). The GitHub release uses that section as its notes. Afterwards, update the image tag in the Railway template in the dashboard.
 
 | Platform | File | How it reaches users |
 |---|---|---|

@@ -1,16 +1,22 @@
 import { z } from "zod";
 import { compileFilterRegex } from "./regex";
 
+// The receiver stores priorities clamped to 1-5 and at most 20 tags of 50 characters.
+const Priority = z.number().int().min(1).max(5);
+
 const PriorityCondition = z.object({
   field: z.literal("priority"),
   operator: z.enum(["equals", "not_equals", "greater_than", "less_than", "between"]),
-  value: z.union([z.number(), z.array(z.number()).length(2)]),
+  value: z.union([Priority, z.array(Priority).length(2)]),
 });
 
 const TagsCondition = z.object({
   field: z.literal("tags"),
   operator: z.enum(["has_any_of", "has_all_of", "has_none_of"]),
-  value: z.array(z.string()).min(1, "Tags condition requires at least one tag"),
+  value: z
+    .array(z.string().max(50, "Tags are at most 50 characters"))
+    .min(1, "Tags condition requires at least one tag")
+    .max(20, "At most 20 tags"),
 });
 
 const TitleCondition = z.object({
@@ -27,7 +33,7 @@ const MessageCondition = z.object({
 
 const PayloadCondition = z.object({
   field: z.literal("payload"),
-  path: z.string().trim().min(1, "Payload condition requires a path"),
+  path: z.string().trim().min(1, "Payload condition requires a path").max(200),
   operator: z.enum(["equals", "not_equals", "contains", "not_contains", "starts_with", "regex"]),
   value: z.string().max(1000),
 });
@@ -68,40 +74,7 @@ export const FIELD_OPERATORS = {
   payload: ["equals", "not_equals", "contains", "not_contains", "starts_with", "regex"],
 } as const;
 
-export const OPERATOR_LABELS: Record<string, string> = {
-  equals: "equals",
-  not_equals: "does not equal",
-  greater_than: "greater than",
-  less_than: "less than",
-  between: "between",
-  contains: "contains",
-  not_contains: "does not contain",
-  starts_with: "starts with",
-  regex: "matches regex",
-  has_any_of: "has any of",
-  has_all_of: "has all of",
-  has_none_of: "has none of",
-};
-
-export const FIELD_LABELS: Record<string, string> = {
-  priority: "Priority",
-  tags: "Tags",
-  title: "Title",
-  message: "Message",
-  payload: "Payload",
-};
-
-export const PRIORITY_OPTIONS = [
-  { value: 1, label: "Min" },
-  { value: 2, label: "Low" },
-  { value: 3, label: "Default" },
-  { value: 4, label: "High" },
-  { value: 5, label: "Urgent" },
-] as const;
-
-export const PRIORITY_LABELS: Record<number, string> = Object.fromEntries(
-  PRIORITY_OPTIONS.map((p) => [p.value, p.label])
-);
+export { OPERATOR_LABELS, FIELD_LABELS, PRIORITY_OPTIONS, PRIORITY_LABELS } from "./labels";
 
 /**
  * Map our 1-5 priority scale (see PRIORITY_OPTIONS) onto a channel's own

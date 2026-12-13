@@ -22,6 +22,12 @@ const APP_VERSION = resolveAppVersion();
 const nextConfig: NextConfig = {
   output: "standalone",
   serverExternalPackages: ["pg-boss", "pg", "nodemailer", "@paddle/paddle-node-sdk"],
+  poweredByHeader: false,
+  experimental: {
+    // Bodies the proxy buffers (sign-in, server actions; the webhook receivers are outside its
+    // matcher). Default 10mb; server actions already reject more than 1mb.
+    proxyClientMaxBodySize: "2mb",
+  },
   headers: async () => [
     {
       source: "/(.*)",
@@ -33,6 +39,12 @@ const nextConfig: NextConfig = {
         {
           key: "Strict-Transport-Security",
           value: "max-age=31536000; includeSubDomains",
+        },
+        {
+          key: "Permissions-Policy",
+          // Passkeys need the WebAuthn features on our own origin.
+          value:
+            "camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)",
         },
       ],
     },

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveTemplate } from "@/lib/webhook-extract/template";
+import { resolveTemplate, TEMPLATE_OUTPUT_MAX } from "@/lib/webhook-extract/template";
 import { resolvePath } from "@/lib/safe-path";
 
 describe("resolvePath", () => {
@@ -72,5 +72,18 @@ describe("resolveTemplate", () => {
 
   it("returns empty string when the template is empty", () => {
     expect(resolveTemplate("", { a: 1 })).toBe("");
+  });
+
+  it("caps the expansion of a repeated placeholder over a 1 MB value", () => {
+    const big = "x,".repeat(500_000);
+    const template = "{a}".repeat(166);
+    const out = resolveTemplate(template, { a: big });
+    expect(out).toHaveLength(TEMPLATE_OUTPUT_MAX);
+    expect(resolveTemplate(template, { a: big }, 200)).toHaveLength(200);
+  });
+
+  it("keeps literal text and short values under the cap unchanged", () => {
+    expect(resolveTemplate("[{a}] {b}!", { a: "x", b: "y" }, 10)).toBe("[x] y!");
+    expect(resolveTemplate("{a}{b}", { a: "abc", b: "def" }, 4)).toBe("abcd");
   });
 });

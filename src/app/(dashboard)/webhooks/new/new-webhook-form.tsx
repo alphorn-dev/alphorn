@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createWebhook } from "../actions";
+import { unwrap } from "@/lib/action-result";
 import { ChannelSelector } from "@/components/channel-selector";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,7 +27,7 @@ import { ArrowLeft } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
-import { type ChannelSelection, validateFilter } from "@/lib/filter/schema";
+import type { ChannelSelection } from "@/lib/filter/schema";
 import type { ChannelOption } from "@/channels/types";
 
 export default function NewWebhookForm({
@@ -52,6 +53,8 @@ export default function NewWebhookForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
 
+    // Loaded on submit: the schema pulls in zod + re2js.
+    const { validateFilter } = await import("@/lib/filter/schema");
     for (const sel of selectedChannels) {
       const err = validateFilter(sel.filter);
       if (err) {
@@ -62,7 +65,7 @@ export default function NewWebhookForm({
 
     setSaving(true);
     try {
-      const { id, apiKey, publicId } = await createWebhook({
+      const { id, apiKey, publicId } = unwrap(await createWebhook({
         name,
         description: description || undefined,
         requireAuth,
@@ -75,7 +78,7 @@ export default function NewWebhookForm({
         messageTemplate: templates.messageTemplate || null,
         tagsTemplate: templates.tagsTemplate || null,
         priorityTemplate: templates.priorityTemplate || null,
-      });
+      }));
       toast.success("Webhook created");
       // The plaintext key is returned once and never stored - reveal it here
       // before moving on. If auth is off, there is no key to show.

@@ -8,6 +8,7 @@ services:
       DATABASE_URL: postgresql://alphorn:${POSTGRES_PASSWORD}@postgres:5432/alphorn
       BETTER_AUTH_URL: ${BETTER_AUTH_URL}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
     depends_on:
       postgres:
         condition: service_healthy

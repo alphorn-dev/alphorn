@@ -17,6 +17,8 @@ vi.mock("@/lib/auth/server", () => ({
 }));
 
 import { GET as callback } from "@/app/api/github/callback/route";
+import { githubAppConfig } from "@/lib/github/app";
+import { beginConnect } from "@/lib/github/connect";
 import { POST as githubWebhook } from "@/app/api/github/webhook/route";
 
 const COOKIE = "alphorn_github_connect";
@@ -67,16 +69,21 @@ async function newOrg() {
   return id;
 }
 
-/** Runs step 1 (setup redirect) and returns the state cookie + nonce for step 2. */
+/**
+ * Runs step 1: GitHub's setup redirect leads to the confirmation page, whose button (the
+ * startGithubConnect server action) sets the state cookie via beginConnect. Returns the cookie
+ * + nonce for step 2.
+ */
 async function startConnect(installationId: string) {
   currentInstallation = installationId;
   const res = await callback(
     new NextRequest(`https://app.test/api/github/callback?installation_id=${installationId}&setup_action=install`),
   );
-  expect(res.status).toBe(307);
-  const location = new URL(res.headers.get("location")!);
+  expect(res.headers.get("location")).toBe(`https://app.test/webhooks/github?installation_id=${installationId}`);
+  const { url, cookie } = beginConnect(githubAppConfig()!, installationId, auth.orgId);
+  const location = new URL(url);
   expect(location.origin + location.pathname).toBe("https://github.com/login/oauth/authorize");
-  return { cookie: res.cookies.get(COOKIE)!.value, nonce: location.searchParams.get("state")! };
+  return { cookie: cookie.value, nonce: location.searchParams.get("state")! };
 }
 
 function finishConnect(cookie: string | null, state: string) {
@@ -228,9 +235,9 @@ describe("GitHub connect callback", () => {
       ],
       orgRole: { acme: "admin", "member-only": "member" },
     });
-    const start = await callback(new NextRequest("https://app.test/api/github/callback?start=1"));
-    const nonce = new URL(start.headers.get("location")!).searchParams.get("state")!;
-    const res = await finishConnect(start.cookies.get(COOKIE)!.value, nonce);
+    const start = beginConnect(githubAppConfig()!, null, auth.orgId);
+    const nonce = new URL(start.url).searchParams.get("state")!;
+    const res = await finishConnect(start.cookie.value, nonce);
 
     const location = new URL(res.headers.get("location")!);
     expect(location.pathname).toBe("/webhooks/github");
@@ -240,10 +247,19 @@ describe("GitHub connect callback", () => {
 
   it("from the Connect button, sends a user without installations to install the App", async () => {
     stubGithub({ visible: false });
-    const start = await callback(new NextRequest("https://app.test/api/github/callback?start=1"));
-    const nonce = new URL(start.headers.get("location")!).searchParams.get("state")!;
-    const res = await finishConnect(start.cookies.get(COOKIE)!.value, nonce);
+    const start = beginConnect(githubAppConfig()!, null, auth.orgId);
+    const nonce = new URL(start.url).searchParams.get("state")!;
+    const res = await finishConnect(start.cookie.value, nonce);
     expect(res.headers.get("location")).toBe("https://github.com/apps/alphorn-test/installations/new");
+  });
+
+  it("never starts OAuth or sets the state cookie from a bare GET (cross-site link)", async () => {
+    for (const query of ["installation_id=4711&setup_action=install", "start=1"]) {
+      const res = await callback(new NextRequest(`https://app.test/api/github/callback?${query}`));
+      expect(new URL(res.headers.get("location")!).origin).toBe("https://app.test");
+      expect(res.cookies.get(COOKIE)?.value ?? "").toBe("");
+    }
+    expect(await prisma.githubInstallation.count({ where: { organizationId: auth.orgId } })).toBe(0);
   });
 
   it("rejects a malformed installation_id", async () => {

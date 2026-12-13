@@ -19,9 +19,10 @@ describe("resendDelivery", () => {
       data: { status: "FAILED", createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) },
     });
 
-    await expect(resendDelivery(fixture.deliveryId)).rejects.toThrow(
-      "Deliveries older than 24 hours can't be resent",
-    );
+    expect(await resendDelivery(fixture.deliveryId)).toEqual({
+      ok: false,
+      error: "Deliveries older than 24 hours can't be resent",
+    });
     const after = await prisma.delivery.findUniqueOrThrow({ where: { id: fixture.deliveryId } });
     expect(after.status).toBe("FAILED");
   });
@@ -43,7 +44,7 @@ describe("resendFailedDeliveries", () => {
     const delivered = await extra("DELIVERED");
     const expired = await extra("FAILED", new Date(Date.now() - 25 * 60 * 60 * 1000));
 
-    await expect(resendFailedDeliveries(fixture.messageId)).resolves.toBe(2);
+    expect(await resendFailedDeliveries(fixture.messageId)).toEqual({ ok: true, data: 2 });
 
     const status = async (id: string) =>
       (await prisma.delivery.findUniqueOrThrow({ where: { id } })).status;
@@ -56,16 +57,17 @@ describe("resendFailedDeliveries", () => {
   it("refuses when nothing can be resent", async () => {
     const fixture = await createDeliveryFixture();
     auth.orgId = fixture.organizationId;
-    await expect(resendFailedDeliveries(fixture.messageId)).rejects.toThrow(
-      "No failed deliveries can be resent",
-    );
+    expect(await resendFailedDeliveries(fixture.messageId)).toEqual({
+      ok: false,
+      error: "No failed deliveries can be resent",
+    });
   });
 
   it("does not touch another organization's deliveries", async () => {
     const fixture = await createDeliveryFixture();
     await prisma.delivery.update({ where: { id: fixture.deliveryId }, data: { status: "FAILED" } });
     auth.orgId = (await createDeliveryFixture()).organizationId;
-    await expect(resendFailedDeliveries(fixture.messageId)).rejects.toThrow();
+    expect((await resendFailedDeliveries(fixture.messageId)).ok).toBe(false);
     const after = await prisma.delivery.findUniqueOrThrow({ where: { id: fixture.deliveryId } });
     expect(after.status).toBe("FAILED");
   });

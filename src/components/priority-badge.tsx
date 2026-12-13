@@ -1,5 +1,5 @@
 import { Badge } from "@/components/ui/badge";
-import { PRIORITY_LABELS } from "@/lib/filter/schema";
+import { PRIORITY_LABELS } from "@/lib/filter/labels";
 
 const VARIANT: Record<number, "secondary" | "default" | "outline" | "destructive"> = {
   1: "secondary",

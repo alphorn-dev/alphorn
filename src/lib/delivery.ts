@@ -26,7 +26,9 @@ export async function persistMessageAndEnqueueDeliveries(
   // Warm the queue client while we write so its start-up overlaps with the DB.
   const queuePromise = channelIds.length > 0 ? getQueue() : null;
 
-  const payloadJson = input.payloadJson ?? JSON.stringify(payload ?? {});
+  // NULL for text bodies: the worker treats any stored payload (even {}) as
+  // JSON, so the Forward channel would send "{}" instead of the message text.
+  const payloadJson = input.payloadJson ?? (payload ? JSON.stringify(payload) : null);
   const headersJson = input.headers ? JSON.stringify(input.headers) : null;
 
   // One round-trip: insert the Message and all Deliveries via a CTE, and

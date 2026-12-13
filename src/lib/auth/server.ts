@@ -1,10 +1,12 @@
 import { cache } from "react";
+import * as Sentry from "@sentry/nextjs";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from ".";
 import { sessionSatisfies2FA } from "./two-factor-policy";
 import { factorState } from "./second-factor-hooks";
 import { secondFactorPending } from "./second-factor";
+import { UserError } from "../action-result";
 
 async function resolveActiveOrgId(
   userId: string,
@@ -15,18 +17,19 @@ async function resolveActiveOrgId(
 
   if (currentOrgId) {
     // Removing a member doesn't touch their sessions, so re-check membership on every request.
-    const member = await prisma.member.findFirst({
-      where: { organizationId: currentOrgId, userId },
-      select: { id: true },
-    });
-    const locked =
-      !satisfies2FA &&
-      !!(
-        await prisma.organizationSettings.findUnique({
-          where: { organizationId: currentOrgId },
-          select: { requireTwoFactor: true },
-        })
-      )?.requireTwoFactor;
+    const [member, settings] = await Promise.all([
+      prisma.member.findFirst({
+        where: { organizationId: currentOrgId, userId },
+        select: { id: true },
+      }),
+      satisfies2FA
+        ? null
+        : prisma.organizationSettings.findUnique({
+            where: { organizationId: currentOrgId },
+            select: { requireTwoFactor: true },
+          }),
+    ]);
+    const locked = !!settings?.requireTwoFactor;
     if (!member || locked) {
       await auth.api.setActiveOrganization({
         headers: await headers(),
@@ -102,6 +105,9 @@ export const getSession = cache(async () => {
     session.session.activeOrganizationId ?? null,
     satisfies2FA,
   );
+  // Request-scoped (isolation scope). Ids only, no email.
+  Sentry.setUser({ id: session.user.id });
+  Sentry.setTag("org_id", resolvedOrgId ?? "none");
 
   if (resolvedOrgId === session.session.activeOrganizationId) return session;
   return {
@@ -109,6 +115,12 @@ export const getSession = cache(async () => {
     session: { ...session.session, activeOrganizationId: resolvedOrgId },
   };
 });
+
+/** A signed-in user refused by a permission check (counts toward authorization probing). */
+async function reportDenied(userId: string, permission: string): Promise<void> {
+  const { security, requestContext } = await import("../security");
+  void security.accessDenied({ userId, permission, ...(await requestContext()) });
+}
 
 export const requireSession = cache(async () => {
   const session = await getSession();
@@ -129,7 +141,8 @@ export const requireSession = cache(async () => {
         select: { requireTwoFactor: true },
       });
       if (settings?.requireTwoFactor) {
-        throw new Error("Two-factor authentication is required for this project");
+        void reportDenied(session.user.id, "project:require_2fa");
+        throw new UserError("Two-factor authentication is required for this project");
       }
     }
   }
@@ -141,7 +154,7 @@ export const requireOrgSession = cache(async () => {
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;
   if (!orgId) {
-    throw new Error("No active project");
+    throw new UserError("No active project");
   }
   return { session, orgId };
 });
@@ -166,7 +179,8 @@ export async function requireAdminOrOwner() {
   const { session, orgId } = await requireOrgSession();
   const role = await getMemberRole();
   if (!role || !["owner", "admin"].includes(role)) {
-    throw new Error("Permission denied");
+    void reportDenied(session.user.id, "project:admin");
+    throw new UserError("Permission denied");
   }
   return { session, orgId, role };
 }

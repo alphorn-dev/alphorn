@@ -13,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { TriangleAlert } from "lucide-react";
 
 const CONFIRM_PHRASE = "delete this project";
@@ -27,7 +28,7 @@ export function DeleteProjectCard({ projectName }: { projectName: string }) {
     if (!confirmed) return;
     setDeleting(true);
     try {
-      await deleteProject();
+      unwrap(await deleteProject());
       // Hard reload: the active org changed and the settings route no longer
       // resolves for this user, so client-side routing is unreliable here.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination

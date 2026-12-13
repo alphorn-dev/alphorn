@@ -26,7 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Send, X } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
-import { PRIORITY_LABELS, PRIORITY_OPTIONS } from "@/lib/filter/schema";
+import { PRIORITY_LABELS, PRIORITY_OPTIONS } from "@/lib/filter/labels";
 
 interface Webhook {
   id: string;

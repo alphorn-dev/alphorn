@@ -28,6 +28,12 @@ describe("isExternalDeliveryError", () => {
     expect(isExternalDeliveryError(new DOMException("timed out", "TimeoutError"))).toBe(true);
   });
 
+  it("treats operator misconfiguration and Prisma errors as internal", () => {
+    expect(isExternalDeliveryError(new PermanentChannelError("SSE_MODE", { internal: true }))).toBe(false);
+    const prisma = Object.assign(new Error("not found"), { name: "PrismaClientKnownRequestError", code: "P2025" });
+    expect(isExternalDeliveryError(prisma)).toBe(false);
+  });
+
   it("keeps bugs in our own code loud", () => {
     expect(isExternalDeliveryError(new TypeError("Cannot read properties of undefined"))).toBe(false);
     expect(isExternalDeliveryError(new Error("boom"))).toBe(false);

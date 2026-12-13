@@ -213,4 +213,50 @@ describe("notifyFailure", () => {
 
     expect(send.mock.calls[0][1].message).toContain("Error: Unknown");
   });
+
+  it("omits the Message line when the failed message has no title", async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    mocks.findSettings.mockResolvedValue({ failureNotificationChannelId: "notify_channel" });
+    mocks.findChannel.mockResolvedValue({ id: "notify_channel", type: "discord", enabled: true, config: {} });
+    mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
+
+    const { notifyFailure } = await import("@/worker/failure-notifier");
+    await notifyFailure(makeDelivery({ message: { title: null, webhook: { name: "Critical webhook" } } }));
+
+    expect(send.mock.calls[0][1].message).not.toContain("Message:");
+  });
+
+  it("logs a database error loudly and does not throw", async () => {
+    const logger = mocks.loggerChild();
+    vi.mocked(logger.error).mockClear();
+    const dbError = new Error("connection terminated");
+    mocks.findSettings.mockRejectedValue(dbError);
+
+    const { notifyFailure } = await import("@/worker/failure-notifier");
+    await expect(notifyFailure(makeDelivery())).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: dbError }),
+      "Failed to send failure notification",
+    );
+  });
+
+  it("logs a target-side failure of the failure channel at info", async () => {
+    const logger = mocks.loggerChild();
+    vi.mocked(logger.info).mockClear();
+    vi.mocked(logger.error).mockClear();
+    const send = vi.fn().mockRejectedValue(Object.assign(new Error("discord 503"), { status: 503 }));
+    mocks.findSettings.mockResolvedValue({ failureNotificationChannelId: "notify_channel" });
+    mocks.findChannel.mockResolvedValue({ id: "notify_channel", type: "discord", enabled: true, config: {} });
+    mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
+
+    const { notifyFailure } = await import("@/worker/failure-notifier");
+    await notifyFailure(makeDelivery());
+
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      { errorName: "Error", status: 503, failureChannelId: "notify_channel", failureChannelType: "discord" },
+      "Failed to send failure notification",
+    );
+  });
 });

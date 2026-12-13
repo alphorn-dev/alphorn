@@ -14,7 +14,7 @@ export default function ErrorPage({
   unstable_retry: () => void;
 }) {
   useEffect(() => {
-    Sentry.captureException(error);
+    Sentry.captureException(error, { tags: { digest: error.digest } });
   }, [error]);
 
   return (

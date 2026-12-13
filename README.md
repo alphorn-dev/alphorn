@@ -113,8 +113,17 @@ See [`AGENTS.md`](./AGENTS.md) for the full architecture and conventions referen
 | `all` (default) | Web server + embedded worker. Good for single-instance deployments.      |
 | `web`           | Web server only. Use when running workers separately.                    |
 | `worker`        | Standalone delivery worker. Scale horizontally behind a shared Postgres. |
+| `sse`           | Standalone SSE server (Docker image). Listens on `SSE_PORT` (default 4000). |
 
-For horizontally scaled SSE, run `pnpm sse-server` with `SSE_MODE=standalone` and a shared `SSE_INTERNAL_SECRET`.
+For horizontally scaled SSE, run one `MODE=sse` container (or `pnpm sse-server` outside Docker), set `SSE_MODE=standalone` on the web and worker instances and `SSE_SERVER_URL` on the workers (they publish to it), and give the workers and the SSE server the same `SSE_INTERNAL_SECRET`. The SSE server also needs `DATABASE_URL`. Route `/api/stream/*` to the SSE server (it serves that path unchanged, plus `GET /health`); keep `/publish/*` internal.
+
+## Security notes for self-hosters
+
+- **Outbound requests are not filtered by default.** Channel URLs are user input; without `EGRESS_PROXY_URL` they are fetched directly and can reach addresses inside your network. `docker-compose.yml` has a ready-to-uncomment [smokescreen](https://github.com/stripe/smokescreen) service.
+- **Set `TRUSTED_PROXIES` behind a reverse proxy**, otherwise the client IP used for rate limiting is taken from proxy headers as sent.
+- **Set `ENCRYPTION_KEY`** to encrypt channel credentials at rest, and back it up.
+- **Sign-up is open by default.** Set `DISABLE_SIGNUP=true` once your account exists.
+- **Monitor the worker** with `/api/health?deep=1`, which returns 503 when new deliveries have waited 5 minutes without a worker process picking them up. It does not detect a worker that is running but stuck.
 
 ## Configuration
 
@@ -146,7 +155,7 @@ Contributions are welcome. Before opening a PR:
 2. Run `pnpm lint` and `pnpm test`.
 3. Keep changes focused; new business logic (channels, filters, billing, routing) should come with tests.
 
-For new channels, implement the `ChannelHandler` interface in `src/channels/` and register it in `registry.ts`. Throw on failure so pg-boss can retry - distinguish permanent vs. transient errors.
+For new channels, implement the `ChannelHandler` interface in `src/channels/<name>.ts` and register it in `registry.ts`, and add the client-safe metadata in `<name>.meta.ts`, registered in `meta.ts`. Throw on failure so pg-boss can retry - distinguish permanent vs. transient errors.
 
 ## License
 

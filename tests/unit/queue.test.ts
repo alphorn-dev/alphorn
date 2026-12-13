@@ -49,4 +49,15 @@ describe("getQueue", () => {
     await getQueue();
     expect(mocks.on).toHaveBeenCalledWith("error", expect.any(Function));
   });
+
+  it("logs pg-boss warnings without their data (SQL values)", async () => {
+    const { getQueue } = await import("@/lib/queue");
+    const { logger } = await import("@/lib/logger");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    await getQueue();
+    const listener = mocks.on.mock.calls.find(([event]) => event === "warning")![1] as (w: unknown) => void;
+    listener({ message: "Warning: slow query", data: { sql: "SELECT secret", values: ["x"] } });
+    expect(warn).toHaveBeenCalledWith({ component: "queue" }, "pg-boss warning: Warning: slow query");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
+  });
 });

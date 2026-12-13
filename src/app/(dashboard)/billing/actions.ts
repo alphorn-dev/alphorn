@@ -1,5 +1,6 @@
 "use server";
 
+import { z } from "zod";
 import { requireAdminOrOwner } from "@/lib/auth/server";
 import { prisma } from "@/lib/db";
 import { getPaddle, isBillingEnabled } from "@/lib/billing/paddle";
@@ -15,6 +16,11 @@ import {
   getMessagePackPriceId,
   type PlanId,
 } from "@/lib/billing/plans";
+import { signOrganizationId } from "@/lib/billing/checkout-signature";
+import { runAction, UserError, type ActionResult } from "@/lib/action-result";
+
+// Plans sold through Paddle checkout.
+const checkoutPlanSchema = z.enum(["pro", "business"], { error: "Invalid plan" });
 
 export async function getBillingData() {
   const { orgId } = await requireAdminOrOwner();
@@ -78,113 +84,141 @@ export async function getSubscriptionStatus() {
 export async function startPlanChange(
   targetPlan: PlanId,
 ): Promise<
-  | { kind: "checkout"; priceId: string; customerId: string | null; email: string; organizationId: string }
-  | { kind: "changed" }
+  ActionResult<
+    | {
+        kind: "checkout";
+        priceId: string;
+        customerId: string | null;
+        email: string;
+        organizationId: string;
+        organizationSignature: string;
+      }
+    | { kind: "changed" }
+  >
 > {
-  const { session, orgId } = await requireAdminOrOwner();
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    const plan = checkoutPlanSchema.parse(targetPlan);
 
-  const priceId = getPaddlePriceId(targetPlan);
-  if (!priceId) throw new Error("Invalid plan");
+    const priceId = getPaddlePriceId(plan);
+    if (!priceId) throw new UserError("Invalid plan");
 
-  const sub = await getOrCreateSubscription(orgId);
+    const sub = await getOrCreateSubscription(orgId);
 
-  if (sub.paddleSubscriptionId) {
-    const paddle = getPaddle();
-    if (!paddle) throw new Error("Billing not configured");
-    // Ask Paddle, not our row: the webhook that ended or changed it may lag.
-    const live = await paddle.subscriptions.get(sub.paddleSubscriptionId);
-    if (live.status !== "canceled") {
-      if (live.status === "paused") {
-        throw new Error("Your subscription is paused. Resume it via Manage billing first.");
+    if (sub.paddleSubscriptionId) {
+      const paddle = getPaddle();
+      if (!paddle) throw new UserError("Billing not configured");
+      // Ask Paddle, not our row: the webhook that ended or changed it may lag.
+      const live = await paddle.subscriptions.get(sub.paddleSubscriptionId);
+      if (live.status !== "canceled") {
+        if (live.status === "paused") {
+          throw new UserError("Your subscription is paused. Resume it via Manage billing first.");
+        }
+        // Paddle rejects item changes while a change (e.g. cancel) is scheduled.
+        if (live.scheduledChange) {
+          await paddle.subscriptions.update(live.id, { scheduledChange: null });
+        }
+        if (!live.items.some((item) => item.price?.id === priceId)) {
+          await paddle.subscriptions.update(live.id, {
+            items: [{ priceId, quantity: 1 }],
+            prorationBillingMode: "prorated_immediately",
+          });
+        }
+        return { kind: "changed" as const };
       }
-      // Paddle rejects item changes while a change (e.g. cancel) is scheduled.
-      if (live.scheduledChange) {
-        await paddle.subscriptions.update(live.id, { scheduledChange: null });
-      }
-      if (!live.items.some((item) => item.price?.id === priceId)) {
-        await paddle.subscriptions.update(live.id, {
-          items: [{ priceId, quantity: 1 }],
-          prorationBillingMode: "prorated_immediately",
-        });
-      }
-      return { kind: "changed" };
     }
-  }
 
-  return {
-    kind: "checkout",
-    priceId,
-    customerId: sub.paddleCustomerId,
-    email: session.user.email,
-    organizationId: orgId,
-  };
+    return {
+      kind: "checkout" as const,
+      priceId,
+      customerId: sub.paddleCustomerId,
+      email: session.user.email,
+      organizationId: orgId,
+      organizationSignature: signOrganizationId(orgId),
+    };
+  });
 }
 
 // Pack credit happens on checkout.completed via the transaction.completed webhook.
-export async function getMessagePackCheckoutData() {
-  const { session, orgId } = await requireAdminOrOwner();
+export async function getMessagePackCheckoutData(): Promise<
+  ActionResult<{
+    priceId: string;
+    customerId: string | null;
+    email: string;
+    organizationId: string;
+    organizationSignature: string;
+  }>
+> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
 
-  const sub = await prisma.subscription.findUnique({
-    where: { organizationId: orgId },
-    select: { paddleCustomerId: true, paddleSubscriptionId: true },
+    const sub = await prisma.subscription.findUnique({
+      where: { organizationId: orgId },
+      select: { paddleCustomerId: true, paddleSubscriptionId: true },
+    });
+
+    if (!sub?.paddleSubscriptionId) {
+      throw new UserError("No active subscription - upgrade first");
+    }
+
+    const priceId = getMessagePackPriceId();
+    if (!priceId) {
+      throw new UserError("Message pack price not configured");
+    }
+
+    return {
+      priceId,
+      customerId: sub.paddleCustomerId,
+      email: session.user.email,
+      organizationId: orgId,
+      organizationSignature: signOrganizationId(orgId),
+    };
   });
-
-  if (!sub?.paddleSubscriptionId) {
-    throw new Error("No active subscription - upgrade first");
-  }
-
-  const priceId = getMessagePackPriceId();
-  if (!priceId) {
-    throw new Error("Message pack price not configured");
-  }
-
-  return {
-    priceId,
-    customerId: sub.paddleCustomerId,
-    email: session.user.email,
-    organizationId: orgId,
-  };
 }
 
-export async function getCustomerPortalUrl(): Promise<string> {
-  const { orgId } = await requireAdminOrOwner();
+export async function getCustomerPortalUrl(): Promise<ActionResult<string>> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
 
-  const paddle = getPaddle();
-  if (!paddle) throw new Error("Billing not configured");
+    const paddle = getPaddle();
+    if (!paddle) throw new UserError("Billing not configured");
 
-  const sub = await prisma.subscription.findUnique({
-    where: { organizationId: orgId },
-    select: { paddleCustomerId: true, paddleSubscriptionId: true },
+    const sub = await prisma.subscription.findUnique({
+      where: { organizationId: orgId },
+      select: { paddleCustomerId: true, paddleSubscriptionId: true },
+    });
+
+    if (!sub?.paddleCustomerId) {
+      throw new UserError("No billing customer yet - upgrade first");
+    }
+
+    const portalSession = await paddle.customerPortalSessions.create(
+      sub.paddleCustomerId,
+      sub.paddleSubscriptionId ? [sub.paddleSubscriptionId] : [],
+    );
+
+    return portalSession.urls.general.overview;
   });
-
-  if (!sub?.paddleCustomerId) {
-    throw new Error("No billing customer yet - upgrade first");
-  }
-
-  const portalSession = await paddle.customerPortalSessions.create(
-    sub.paddleCustomerId,
-    sub.paddleSubscriptionId ? [sub.paddleSubscriptionId] : [],
-  );
-
-  return portalSession.urls.general.overview;
 }
 
-export async function cancelSubscription() {
-  const { orgId } = await requireAdminOrOwner();
+export async function cancelSubscription(): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
 
-  const paddle = getPaddle();
-  if (!paddle) throw new Error("Billing not configured");
+    const paddle = getPaddle();
+    if (!paddle) throw new UserError("Billing not configured");
 
-  const sub = await prisma.subscription.findUnique({
-    where: { organizationId: orgId },
-    select: { paddleSubscriptionId: true },
-  });
+    const sub = await prisma.subscription.findUnique({
+      where: { organizationId: orgId },
+      select: { paddleSubscriptionId: true },
+    });
 
-  if (!sub?.paddleSubscriptionId) {
-    throw new Error("No active subscription");
-  }
+    if (!sub?.paddleSubscriptionId) {
+      throw new UserError("No active subscription");
+    }
 
-  await paddle.subscriptions.cancel(sub.paddleSubscriptionId, {
-    effectiveFrom: "next_billing_period",
+    await paddle.subscriptions.cancel(sub.paddleSubscriptionId, {
+      effectiveFrom: "next_billing_period",
+    });
   });
 }

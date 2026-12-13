@@ -1,160 +1,89 @@
 # Alphorn
 
-Self-hostable notification router. Receives webhooks, routes messages to 21+ channels (Slack, Discord, Email, Telegram, etc.) with filtering rules.
+Self-hostable notification router. Receives webhooks (generic, GitHub App, known sources), filters them with a rule DSL and delivers to 22 channels (Slack, Discord, Email, Telegram, etc.) via a Postgres-backed job queue. Hosted SaaS at app.alphorn.dev, AGPL for self-hosters.
 
 ## Stack
 
-- **Runtime**: Node.js 22.12+ (pg-boss requirement; CI uses Node 22, the Docker image Node 24). Package manager: **pnpm** only. Do not use npm or yarn, the lockfile is `pnpm-lock.yaml`.
-- **Framework**: Next.js 16 (App Router), React 19, TypeScript 5
-- **UI**: shadcn/ui (base-nova style), Tailwind CSS 4, Lucide icons
-- **Auth**: Better Auth with organization + two-factor plugins. Social/OIDC login providers (GitHub, Google, Microsoft, generic OIDC) are env-driven in `src/lib/auth/providers.ts`. Sign-up gating (`DISABLE_SIGNUP`, first-user and invitation exceptions) lives in `src/lib/auth/signup.ts`.
-- **Database**: PostgreSQL 18 with Prisma 7. The client is generated to `src/generated/prisma`: import `prisma` from `@/lib/db` (or types from `@/generated/prisma/client`), **never from `@prisma/client`**.
-- **Jobs**: pg-boss (PostgreSQL-backed queue) for delivery retries. Policy in `src/worker/index.ts`: 5 retries, 30s delay with backoff, 5min timeout, completed jobs purged after 7 days, unstarted jobs dropped after 14 days. `src/worker/sweep.ts` re-enqueues stuck or undelivered deliveries; keep its thresholds consistent with the pg-boss timings.
-- **Streaming**: Custom SSE implementation for real-time updates
-- **Billing**: Paddle (`@paddle/paddle-node-sdk`). Plans in `src/lib/billing/plans.ts`, Zod-validated env in `src/lib/billing/env.ts`.
-- **Email**: Nodemailer (SMTP) for verification, password reset, invites. SMTP is optional: if unconfigured, users can sign up unverified.
-- **Observability**: Pino + Sentry (`@sentry/nextjs`) with custom `onRequestError`. See the logger convention below.
-- **Testing**: Vitest with three projects: `unit` (`tests/unit/`, plus co-located `__tests__/`), `integration` (`tests/integration/*.test.ts`), and `integration-db` (`tests/integration/db/*.test.ts`, hits real Postgres, runs serially, refuses any database whose name doesn't contain `test` or `integration`). Scripts: `pnpm test`, `test:unit`, `test:integration`, `test:integration-db`, `test:watch`. **Unit tests** for pure logic (filter DSL, billing math, channel config parsing): mock external I/O freely. **Integration tests** for anything touching Prisma, pg-boss, or route handlers: hit a real test database, do not mock Prisma. Never mock Paddle, SMTP, or channel HTTP targets at the unit level; test the adapter boundary instead. New business logic (filters, billing, channels, webhook routing) requires tests; UI and one-off scripts do not.
-- **Charts**: Recharts. Do not add chart.js / visx / victory.
-- **Dates**: date-fns v4. Do not add dayjs / moment / luxon.
-- **2FA**: `qrcode.react` for TOTP QR display.
+- Next.js 16 (App Router) · React 19 · TypeScript 6 strict · Tailwind 4 · Prisma 7 + PostgreSQL 18 · Node 22.12+ (pg-boss minimum; CI uses 22, Docker image 24)
+- **UI**: shadcn/ui `base-nova` style, built on **Base UI (`@base-ui/react`), not Radix**. Do not add `@radix-ui/*` packages. Lucide icons only.
+- **Auth**: Better Auth with organization, two-factor, passkey (`@better-auth/passkey`) and generic OAuth plugins. Social/OIDC providers are env-driven in `src/lib/auth/providers.ts`; sign-up gating (`DISABLE_SIGNUP`, first-user and invitation exceptions) in `src/lib/auth/signup.ts`. An "organization" is called a **project** in the UI.
+- **Prisma client** is generated to `src/generated/prisma`: import `prisma` from `@/lib/db` (types from `@/generated/prisma/client`), **never from `@prisma/client`**.
+- **Jobs**: pg-boss. Policy in `src/worker/index.ts` (5 retries, 30s backoff, 5min expiry, purge after 7d, drop unstarted after 14d). `src/worker/sweep.ts` re-enqueues stuck/undelivered deliveries; its thresholds are derived from those pg-boss timings, change both together.
+- **Billing**: Paddle (`@paddle/paddle-node-sdk`), plans in `src/lib/billing/plans.ts`, Zod-validated env in `src/lib/billing/env.ts`.
+- **Observability**: Pino + Sentry, optional OpenTelemetry (`src/otel.ts`, bundled to `otel.mjs`, loaded only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set) and optional Pulseward security SDK (`src/lib/security.ts`, always `mode: "monitor"` in code; enforcement is switched on in Pulseward, never here).
+- **Charts**: Recharts (do not add chart.js / visx / victory). **Dates**: date-fns v4 (do not add dayjs / moment / luxon). **Tables**: TanStack Table. **Email**: Nodemailer; SMTP is optional, without it users sign up unverified.
+
+## Commands
+
+Always `pnpm` (version pinned in `packageManager`, also in the `Dockerfile`), never npm or yarn.
+
+- `pnpm dev` - web on :3000. With `MODE=all` (default) the worker runs embedded; `pnpm dev:worker` runs it standalone, `pnpm sse-server` the standalone SSE server.
+- `pnpm lint && pnpm typecheck && pnpm test:unit && pnpm test:integration` - **run before reporting a change as done**; add `pnpm test:integration-db` when touching Prisma queries, pg-boss or migrations.
+- `pnpm test:integration-db` needs `DATABASE_URL` pointing at a migrated DB whose name contains `test` or `integration` (setup refuses others); runs serially.
+- `pnpm db:migrate --name <change>` - create + apply a migration in dev. Commit the migration folder with the `schema.prisma` change. If `main` gained migrations meanwhile, pull and re-run so yours sorts after them; never edit a merged migration.
+- `pnpm db:deploy` - apply migrations only (CI, Docker entrypoint runs it on every start). **Never `pnpm db:push`** against shared or production DBs. `db:seed` has no seed configured.
+- `pnpm build:worker` / `pnpm build:otel` - esbuild bundles to `worker.mjs` / `otel.mjs` (gitignored, built in the Dockerfile).
+- `pnpm dlx shadcn@latest add <component>` - add a UI component to `src/components/ui/`.
+- `pnpm reset-2fa` - admin script to clear a locked-out user's second factor. `pnpm release X.Y.Z` - cut a release (see Changelog below).
 
 ## Design Principles
 
-- **Scalable**: Multiple web instances and worker instances can run in parallel behind a load balancer. All shared state lives in PostgreSQL or S3-compatible storage, never local filesystem or in-process memory that can't be shared across instances.
-- **Self-hostable**: Must remain easy to self-host. Minimize external dependencies. Use standard, well-supported infrastructure (Postgres, S3-compatible storage) that users can run themselves (e.g., MinIO for S3).
-- **Hosted vs self-hosted**: `isHostedAlphorn()` (`src/lib/is-hosted.ts`) distinguishes app.alphorn.dev from self-hosted installs. Billing, plan limits, and per-plan retention only apply when hosted; self-hosted installs have no billing and the retention sweep is disabled. Gate SaaS-only behavior on this check.
+- **Scalable**: multiple web and worker instances run behind a load balancer. All shared state lives in PostgreSQL or S3-compatible storage, never the local filesystem or process memory (caches must be invalidatable across instances, see `webhook-cache.ts`).
+- **Self-hostable**: minimize external dependencies; only standard infra users can run themselves (Postgres, MinIO for S3). Every integration (SMTP, Sentry, OTel, Pulseward, Paddle, GitHub App, OAuth) must stay optional and off when unconfigured.
+- **Hosted vs self-hosted**: `isHostedAlphorn()` (`src/lib/is-hosted.ts`, host header check) gates SaaS-only behavior. Billing, plan limits and per-plan retention only apply when hosted; self-hosted has no billing and the retention sweep is disabled.
 
 ## Security boundaries handled outside the app
 
-- **SSRF on outbound channel URLs** (generic webhook, Mattermost, Rocket.Chat, Matrix, Zulip, Gotify, ntfy, Google Chat, Teams, etc.) is handled by a [smokescreen](https://github.com/stripe/smokescreen) egress proxy at the infrastructure layer. The app does not (and should not) add DNS resolution / RFC1918 filtering in channel `send()`. Do not re-flag this in reviews.
+- **SSRF on outbound channel URLs** is handled by a [smokescreen](https://github.com/stripe/smokescreen) egress proxy at the infrastructure layer. The app does not (and should not) add DNS resolution / RFC1918 filtering in channel `send()`. Do not re-flag this in reviews.
 - The proxy is wired via `EGRESS_PROXY_URL`, which installs a global undici dispatcher (`src/lib/http/egress.ts`). **Do not create custom HTTP agents/dispatchers in channels**: they would bypass the proxy.
 
 ## Architecture
 
-- `src/proxy.ts` is used **instead of** `middleware.ts` for auth routing. Public paths and matcher exclusions are defined there.
-- `src/channels/`: plugin-based channel registry. Each channel is two files: `<name>.ts` implements `ChannelHandler` (Zod config schema + `send()`) and is registered in `registry.ts`; `<name>.meta.ts` holds client-safe metadata and is registered in `meta.ts`. **A new channel needs both.**
-- **Channel error contract**: `send()` must `throw` on failure so pg-boss retries the job; never swallow errors and return success. Throw `PermanentChannelError` (`src/channels/errors.ts`) for *permanent* failures (invalid config, 4xx auth) to short-circuit retries; plain errors are treated as *transient* (5xx, timeouts). Use `throwIfNotOk()` for HTTP responses.
-- `src/worker/`: background delivery worker. Runs separately via `MODE=worker` or together with web (`MODE=all`).
-- `src/lib/sse/`: in-memory SSE connection registry for real-time streaming.
-- `src/app/api/auth/[...all]`: Better Auth catch-all handler.
-- `src/app/n/[publicId]`: public webhook receiver endpoint.
-- `public/openapi.json`: hand-written spec for the public API (`/n/{publicId}`, `/api/stream/{publicId}`). Changing a status code or adding a public route requires updating it; `tests/unit/openapi.test.ts` fails on drift.
-- `src/lib/filter/`: filter DSL. Zod discriminated unions over conditions (priority, tags, title, message, payload) with regex support via `re2js` (linear-time RE2, no catastrophic backtracking; lookarounds and backreferences unsupported).
-- `src/lib/webhook-extract/`: extraction of title/message/priority/tags from webhook payloads. Per-webhook `extractMode`: `auto` (known-source formatters, the primary path: one file per source in `sources/<name>.ts`, registered in order in `sources/index.ts`; add new sources there and a case to `tests/unit/webhook-sources/registry.test.ts`), `template` (user-authored templates), `none` (generic heuristic).
-- `src/lib/webhook-loop/`: loop detection (same-host hop counting) to prevent webhook cycles.
-- `src/lib/webhook-cache.ts`: per-instance cache of webhook configs for the hot receiver path. Kept coherent across instances by Postgres triggers that `NOTIFY alphorn_cache_invalidate` (defined in migration SQL), with a 30s TTL as fallback. Writes to cached tables invalidate automatically; do not add a parallel invalidation mechanism.
-- **Runtime modes**: `MODE=all|web|worker` selects embedded worker vs. standalone. For horizontally scaled SSE, run a dedicated SSE server (`pnpm sse-server`, `src/sse-server/`) with `SSE_MODE=standalone` and `SSE_INTERNAL_SECRET` shared across instances.
-- **Worker build**: bundled with esbuild to `worker.mjs` (`pnpm build:worker`), dev via `pnpm dev:worker`.
-- **next.config.ts**: `output: "standalone"`, security headers (nosniff, DENY frame, HSTS), `serverExternalPackages` for `pg-boss`, `pg`, `nodemailer`, Paddle. Sentry source maps disabled in production.
+- `src/proxy.ts` replaces `middleware.ts`: auth routing (public paths, matcher), the per-request CSP with nonce (not in `next.config.ts`), and the Pulseward guard on API routes and non-public pages. A Pulseward account block or "Require new sign-in" deletes the user's sessions via `signOutUser` in `src/lib/auth/security-hooks.ts`, which also checks every new session in `assertSignInAllowed`.
+- `src/channels/`: plugin registry. Each channel is two files: `<name>.ts` implements `ChannelHandler` (Zod config schema + `send()`), registered in `registry.ts`; `<name>.meta.ts` holds client-safe metadata, registered in `meta.ts`. **A new channel needs both.**
+- **Channel error contract**: `send()` must `throw` on failure so pg-boss retries; never swallow and return success. Throw `PermanentChannelError` (`src/channels/errors.ts`) for permanent failures (invalid config, 4xx auth) to skip retries; plain errors are transient. Use `throwIfNotOk()` for HTTP responses and `fetchWithTimeout` from `fetch.ts`.
+- **Ingest path**: `src/app/n/[publicId]` (public receiver: API key check via SHA-256 + `timingSafeEqual`, loop/hop check) and `src/app/api/github/webhook` (HMAC-verified, fans out to every connected project) both go through `ingestWebhook()` in `src/lib/ingest.ts` (quota before body parse, extraction, filters, persist + enqueue). New ingest sources must reuse it.
+- `src/lib/webhook-extract/`: per-webhook `extractMode`: `auto` (known-source formatters, one file per source in `sources/<name>.ts`, registered in order in `sources/index.ts`; add a case to `tests/unit/webhook-sources/registry.test.ts`), `template`, `none`.
+- `src/lib/filter/`: filter DSL, Zod discriminated unions; regex via `re2js` (linear-time, no lookarounds/backreferences). Never use native `RegExp` on user-supplied patterns.
+- `src/lib/webhook-cache.ts`: per-instance cache for the receiver hot path, kept coherent by Postgres triggers that `NOTIFY alphorn_cache_invalidate` (in migration SQL), 30s TTL fallback. Do not add a parallel invalidation mechanism.
+- `public/openapi.json`: hand-written spec for the public API (`/n/{publicId}`, `/api/stream/{publicId}`). Changing a status code or public route requires updating it; `tests/unit/openapi.test.ts` fails on drift.
+- **Runtime modes**: `MODE=all|web|worker|sse` (entrypoint rejects anything else). `src/lib/sse/` is an in-memory connection registry; for multiple web instances run `MODE=sse` or `pnpm sse-server` (`src/sse-server/`) with `SSE_MODE=standalone` and a shared `SSE_INTERNAL_SECRET`.
+- `src/app/api/paddle/webhook`: signature-verified; idempotency via `claimPaddleEvent()` inside the caller's transaction (no statement in that transaction may be allowed to fail).
 
 ## Public URLs
 
-Hosted at **alphorn.dev**. Legal docs and user-facing marketing/docs content live there, not in-repo. Reference these from the app (sign-in/sign-up link to `/terms` and `/privacy` on alphorn.dev).
+Legal docs and marketing/docs content live on alphorn.dev, not in-repo; sign-in/sign-up link to `/terms` and `/privacy` there.
 
-- `https://alphorn.dev`: marketing site
-- `https://app.alphorn.dev`: hosted app
-- `https://docs.alphorn.dev`: user documentation
-- `https://github.com/alphorn-dev/alphorn`: source repo (GitHub org: `alphorn-dev`)
-- `https://alphorn.dev/terms`: Terms of Service
-- `https://alphorn.dev/privacy`: Privacy Policy
-- `https://alphorn.dev/dpa`: Data Processing Agreement
-- `https://alphorn.dev/imprint`: legal imprint
+- `https://alphorn.dev` (marketing), `https://app.alphorn.dev` (hosted app), `https://docs.alphorn.dev` (user docs)
+- `https://github.com/alphorn-dev/alphorn` (source, org `alphorn-dev`)
+- `https://alphorn.dev/terms`, `/privacy`, `/dpa`, `/imprint`
 
 ## Conventions
 
-- **Always use shadcn/ui components** from `@/components/ui/`. Add new ones via `npx shadcn@latest add <component>`.
-- **Icons**: Use Lucide (`lucide-react`). Do not add other icon libraries.
-- **Styling**: Tailwind utility classes only. No CSS modules, no styled-components.
-- **Colors**: Primary/ring/sidebar-primary is teal: `oklch(0.55 0.14 175)` light / `oklch(0.72 0.14 175)` dark (OKLCH hue 175). Semantic colors: `success`, `warning`, `info`, `destructive`. Use CSS variables, not hardcoded values.
-- **Fonts**: Inter (sans), JetBrains Mono (mono). Loaded via `next/font/google`.
-- **Dark mode**: Supported via `next-themes`. Use Tailwind `dark:` variant. Colors are defined as CSS variables in `globals.css`.
-- **Brand**: Always write "Alphorn" (never "ALPHORN", "AlpHorn", or lowercase in prose). See `docs/brand.md`.
-- **Server Actions**: Co-located in app directories with `"use server"`. **Always start with an auth helper** from `src/lib/auth/server.ts`, the strictest that applies: `requireAdminOrOwner()` for mutations of org-scoped data (webhooks, channels, settings, billing), `requireOrgSession()` for reads of org data, `requireSession()` for user-only actions (profile, invitations). Never use `getSession()` for access checks: `requireSession()` also enforces the 2FA policy.
-- **Client Components**: Use `"use client"` only when needed (interactivity, hooks). Default to Server Components.
-- **State**: React hooks + Next.js patterns. No external state library (no Redux/Zustand).
-- **Toasts**: Use Sonner (`toast` from `sonner`). For error toasts use `showError(err, fallback)` from `@/lib/toast-error`.
-- **Date display**: Use the helpers in `@/lib/format-date` (`formatDateTime`, `formatDate`, `formatShortDate`, `formatChartDate`). Do not call date-fns `format` directly in components.
-- **Secrets at rest**: Store third-party credentials through `encryptJson` / `decryptJson` from `@/lib/crypto/secrets` (AES-256-GCM, optional `ENCRYPTION_KEY`, plaintext when unset). New secret columns must also be added to `encryptExistingSecrets()` in `src/lib/crypto/encrypt-existing.ts` so existing rows get encrypted when the key is set.
-- **Untrusted payload paths**: Resolve dotted paths into webhook payloads with `resolvePath` from `@/lib/safe-path` (blocks prototype keys). Do not hand-roll path walking.
-- **Forms**: React hooks with controlled inputs. Zod for validation.
-- **Path alias**: `@/*` maps to `src/*`.
-- **Linting**: ESLint 9 flat config (`eslint.config.mjs`) extending `eslint-config-next` core-web-vitals + TypeScript.
-- **Before reporting done**: run `pnpm lint && pnpm typecheck` and the relevant test project(s). CI runs all of them.
-- **Logging**: Use `logger` from `@/lib/logger`, never `console.log`/`console.error` in app code. It forwards structured context to Pino + Sentry. **Never log secrets or PII**: no channel credentials, webhook tokens, Paddle API keys, SMTP passwords, session tokens, raw webhook payloads, email addresses, or message bodies. Log identifiers (user id, org id, channel id, public id) instead. When in doubt, log less.
-- **Error handling**: Validate strictly at I/O boundaries (webhook receivers, server actions, channel `send()` inputs, env parsing) using Zod. Inside those boundaries, trust your types; do not add defensive `try/catch` or null checks for states TypeScript already rules out.
-- **i18n**: UI is English-only for now. Do not introduce an i18n framework or translation files without discussion.
-- **Environment variables**: Any new env var must be added to `.env.example` with a sensible default or placeholder and a short comment. Self-hosters rely on this file as the source of truth for configuration. **Exception**: hosted-only billing vars (`PADDLE_*`) are intentionally kept out of `.env.example`; do not add them.
-- **DB scripts**: `pnpm db:generate | db:push | db:migrate | db:deploy | db:studio | db:reset | db:seed`. Retention runs inside the worker (`src/worker/retention.ts`); there is no standalone retention script. **Use `db:migrate` in development** to create a new migration from schema changes (writes a SQL file under `prisma/migrations/`). **Use `db:deploy` in production / CI / Docker entrypoint** to apply existing migrations without generating new ones. **Never run `db:push`** against shared or production databases: it skips migration history. Always commit the generated migration folder alongside the `schema.prisma` change. If `main` gained migrations meanwhile, pull them and run `db:migrate` again so yours is ordered after them; never edit an already-merged migration.
-- **Migration drift**: CI runs `scripts/check-migration-drift.sh`. Anything Prisma can express (including GIN/trgm indexes via `ops: raw(...)`) must be declared in `schema.prisma`, or the next `migrate dev` emits a DROP for it. Indexes Prisma can't express (e.g. partial indexes) live only in migration SQL **and** must be added to the script's allow-list. Triggers/functions are invisible to Prisma and need no allow-list entry.
-- **Deployment**: Docker with standalone output. `docker-entrypoint.sh` runs migrations on startup.
+- **Always use shadcn/ui components** from `@/components/ui/`. Tailwind utilities only (no CSS modules, no styled-components). Colors via the CSS variables in `src/app/globals.css` (primary teal, OKLCH hue 175; semantic `success` / `warning` / `info` / `destructive`), never hardcoded values; support `dark:` (next-themes).
+- **Brand**: always "Alphorn" (never "ALPHORN", "AlpHorn", or lowercase in prose). See `docs/brand.md`.
+- **Server Actions**: co-located `actions.ts` with `"use server"`. **Always start with the strictest auth helper** from `src/lib/auth/server.ts`: `requireAdminOrOwner()` for mutations of project data (webhooks, channels, settings, billing), `requireOrgSession()` for reads, `requireSession()` for user-only actions. Never use `getSession()` for access checks: `requireSession()` also enforces the second-factor policy.
+- **Tenant scoping**: every query on project data filters by the `orgId` returned from the auth helper (`where: { id, organizationId: orgId }`), never by an id from the client alone. `Webhook` and `Channel` are soft-deleted: add `deletedAt: null` to reads.
+- **Rate limiting**: use `enforceRateLimit()` from `@/lib/rate-limit` (Postgres-backed, works across instances) for sensitive user actions. Client IP comes from `src/lib/http/client-ip.ts` (honors `TRUSTED_PROXIES`); do not read `x-forwarded-for` directly.
+- **State**: React hooks + Next.js patterns. No Redux/Zustand. **Forms**: controlled inputs + Zod.
+- **Toasts**: Sonner; for errors use `showError(err, fallback)` from `@/lib/toast-error`.
+- **Date display**: helpers in `@/lib/format-date`. Do not call date-fns `format` directly in components.
+- **Secrets at rest**: third-party credentials go through `encryptJson` / `decryptJson` from `@/lib/crypto/secrets` (AES-256-GCM, plaintext when `ENCRYPTION_KEY` is unset). New secret columns must also be added to `encryptExistingSecrets()` in `src/lib/crypto/encrypt-existing.ts`. API keys are stored only as SHA-256 hash + prefix (`src/lib/api-key.ts`).
+- **Untrusted payload paths**: resolve dotted paths with `resolvePath` from `@/lib/safe-path` (blocks prototype keys). Do not hand-roll path walking.
+- **Logging**: `logger` from `@/lib/logger` (use `.child({ component })`), never `console.*`. `warn`, `error` and `fatal` become Sentry issues, so log expected failures (bad input, auth failures, unreachable optional services) at `info`. **Never log secrets or PII**: no channel credentials, webhook/API keys, Paddle keys, SMTP passwords, session tokens, raw webhook payloads, email addresses or message bodies. Log ids (user, org, channel, public id).
+- **Error handling**: validate strictly with Zod at I/O boundaries (receivers, server actions, channel config, env). Inside, trust the types; no defensive `try/catch` or null checks for impossible states.
+- **Tests**: new business logic (filters, billing, channels, webhook routing, auth) needs tests; UI and one-off scripts do not. Unit tests (`tests/unit/`, co-located `__tests__/`) mock external I/O freely. Anything touching Prisma, pg-boss or route handlers is tested against a real DB in `tests/integration/db/`; do not mock Prisma. Test channels at the adapter boundary, not by mocking Paddle/SMTP/HTTP targets inside units.
+- **i18n**: English-only. Do not introduce an i18n framework without discussion.
+- **Env vars**: every new var goes into `.env.example` with a default or placeholder and a short comment (self-hosters' source of truth). **Exception**: hosted-only `PADDLE_*` vars stay out of it.
+- **Changelog**: every user-facing change (feature, behavior change, fix, security, new env var) gets an entry under `## [Unreleased]` in `CHANGELOG.md` (`Added` / `Changed` / `Fixed` / `Security` / `Removed`) in the same change. Written for self-hosters: bold one-line summary, then what it means for them; no file names or internals. Refactors, tests and CI need none. `pnpm release` refuses to release without entries.
+- **Migration drift**: CI runs `scripts/check-migration-drift.sh`. Anything Prisma can express (incl. GIN/trgm indexes via `ops: raw(...)`) must be declared in `schema.prisma`, or the next `migrate dev` drops it. Objects Prisma can't express (partial indexes) live only in migration SQL **and** in the script's allow-list. Triggers/functions need no allow-list entry.
 
-# Basic Behaviour
-
-## 1. Think Before Coding
-
-**Don't assume. Don't hide confusion. Surface tradeoffs.**
-
-Before implementing:
-
-- State your assumptions explicitly. If uncertain, ask.
-- If multiple interpretations exist, present them - don't pick silently.
-- If a simpler approach exists, say so. Push back when warranted.
-- If something is unclear, stop. Name what's confusing. Ask.
-
-## 2. Simplicity First
-
-**Minimum code that solves the problem. Nothing speculative.**
-
-- No features beyond what was asked.
-- No abstractions for single-use code.
-- No "flexibility" or "configurability" that wasn't requested.
-- No error handling for impossible scenarios.
-- If you write 200 lines and it could be 50, rewrite it.
-
-Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
-
-## 3. Surgical Changes
-
-**Touch only what you must. Clean up only your own mess.**
-
-When editing existing code:
-
-- Don't "improve" adjacent code, comments, or formatting.
-- Don't refactor things that aren't broken.
-- Match existing style, even if you'd do it differently.
-- If you notice unrelated dead code, mention it - don't delete it.
-
-When your changes create orphans:
-
-- Remove imports/variables/functions that YOUR changes made unused.
-- Don't remove pre-existing dead code unless asked.
-
-The test: Every changed line should trace directly to the user's request.
-
-## 4. Goal-Driven Execution
-
-**Define success criteria. Loop until verified.**
-
-Transform tasks into verifiable goals:
-
-- "Add validation" → "Write tests for invalid inputs, then make them pass"
-- "Fix the bug" → "Write a test that reproduces it, then make it pass"
-- "Refactor X" → "Ensure tests pass before and after"
-
-For multi-step tasks, state a brief plan:
-```
-1. [Step] → verify: [check]
-2. [Step] → verify: [check]
-3. [Step] → verify: [check]
-```
-
-Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
-
-## 5. Don'ts
-
-- No em dashes (—) in anything you write. Use a hyphen (-), comma, colon, or parentheses instead.
-- No filler or pleasantries ("Great question!", "You're absolutely right"). Keep answers short and precise.
+## How to work
+- **Think first.** State assumptions; if a request is ambiguous or something is unclear, ask instead of picking silently. Say so when a simpler approach exists.
+- **Simplicity.** Minimum code that solves the problem: no features, abstractions, configurability or error handling for cases that weren't asked for or can't happen.
+- **Surgical changes.** Every changed line traces to the request. Match the existing style; don't improve adjacent code, comments or formatting. Remove what your change made unused; mention unrelated dead code, don't delete it.
+- **Verify.** Turn the task into a check (a bug fix starts with a failing test) and loop until it passes.
+- No em dashes (U+2014): use a hyphen, comma, colon or parentheses. No filler or pleasantries.
 - No git commands or commits unless explicitly asked. The user handles git.
 
 <!-- BEGIN:nextjs-agent-rules -->

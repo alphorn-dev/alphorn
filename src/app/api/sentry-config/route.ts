@@ -12,7 +12,9 @@ export async function GET() {
     {
       dsn: process.env.SENTRY_DSN || null,
       environment: process.env.SENTRY_ENVIRONMENT || "production",
-      tracesSampleRate: parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE || "0.1"),
+      tracesSampleRate: process.env.SENTRY_TRACES_SAMPLE_RATE
+        ? parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE)
+        : null,
     },
     { headers: { "Cache-Control": "public, max-age=300" } },
   );

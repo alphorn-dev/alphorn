@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "crypto";
+import { timingSafeEqual } from "crypto";
 import { nanoid } from "nanoid";
 import { NextResponse, type NextRequest } from "next/server";
 import { unstable_rethrow } from "next/navigation";
@@ -13,7 +13,6 @@ import {
   hashApiKey,
 } from "@/lib/api-key";
 import {
-  authorizeUrl,
   DEFAULT_GITHUB_EVENTS,
   exchangeCode,
   githubAppConfig,
@@ -21,24 +20,12 @@ import {
   installUrl,
   listAdministeredInstallations,
 } from "@/lib/github/app";
+import { baseUrl, CALLBACK_PATH, CONNECT_COOKIE as COOKIE, type ConnectState } from "@/lib/github/connect";
 import { logger as rootLogger } from "@/lib/logger";
-import { assertWebhookLimit } from "@/lib/webhook-limit";
+import { withinWebhookLimit } from "@/lib/webhook-limit";
+import { UserError } from "@/lib/action-result";
 
 const logger = rootLogger.child({ component: "github-connect" });
-const COOKIE = "alphorn_github_connect";
-const CALLBACK_PATH = "/api/github/callback";
-
-interface ConnectState {
-  nonce: string;
-  /** Set when GitHub sent us here after an installation; null for "start". */
-  installationId: string | null;
-  orgId: string;
-}
-
-function baseUrl(): string {
-  return process.env.BETTER_AUTH_URL || "http://localhost:3000";
-}
-
 function redirectTo(path: string): NextResponse {
   const res = NextResponse.redirect(new URL(path, baseUrl()));
   res.cookies.delete({ name: COOKIE, path: CALLBACK_PATH });
@@ -72,18 +59,19 @@ function sameString(a: string, b: string): boolean {
 }
 
 /**
- * Two-step connect flow, both steps on this URL (set it as the App's Setup URL
- * and Callback URL):
+ * Connect flow; set this URL as the App's Setup URL and Callback URL:
  *
  * 1. Either `?start=1` (the Connect button) or `installation_id` (GitHub after
- *    an installation, or the picker). The id is spoofable, so we only remember
- *    it (cookie bound to the project and a nonce) and send the user through OAuth.
+ *    an installation). A GET can come from any site, so it only leads to the
+ *    confirmation on /webhooks/github. Its button (a POST, see beginConnect)
+ *    remembers the spoofable id in a cookie bound to the project and a nonce
+ *    and sends the user through OAuth.
  * 2. OAuth returns `code` + `state`. We check the nonce and exchange the code.
  *    With an installation id we ask GitHub whether this user owns it (see
  *    checkInstallationAuthority) and only then link it. Without one (start),
  *    we send the user to the picker with the installations they may connect,
- *    or straight to installing the App if there are none. Picking one comes
- *    back here with its installation_id, so the check above always runs.
+ *    or straight to installing the App if there are none. Picking one runs
+ *    step 1 again with its installation_id, so the check above always runs.
  */
 export async function GET(req: NextRequest) {
   const config = githubAppConfig();
@@ -94,6 +82,10 @@ export async function GET(req: NextRequest) {
     ({ orgId } = await requireAdminOrOwner());
   } catch (err) {
     unstable_rethrow(err);
+    // UserError: not an admin, no project or 2FA owed. Anything else is a real failure.
+    if (!(err instanceof UserError)) {
+      logger.error({ err }, "GitHub connect admin check failed");
+    }
     return fail("permission");
   }
 
@@ -128,17 +120,11 @@ export async function GET(req: NextRequest) {
       return fail(owner.reason);
     }
 
-    try {
-      await assertWebhookLimit(orgId);
-    } catch {
-      return fail("limit");
-    }
-
     const webhookId = generateWebhookId();
     const unusedKey = generateApiKey();
     try {
-      await prisma.$transaction([
-        prisma.webhook.create({
+      await withinWebhookLimit(orgId, async (tx) => {
+        await tx.webhook.create({
           data: {
             id: webhookId,
             name: `GitHub (${owner.login})`,
@@ -152,8 +138,8 @@ export async function GET(req: NextRequest) {
             extractMode: "auto",
             organizationId: orgId,
           },
-        }),
-        prisma.githubInstallation.create({
+        });
+        await tx.githubInstallation.create({
           data: {
             id: `ghi_${nanoid(16)}`,
             installationId,
@@ -161,9 +147,11 @@ export async function GET(req: NextRequest) {
             webhookId,
             organizationId: orgId,
           },
-        }),
-      ]);
+        });
+      });
     } catch (err) {
+      // The plan's webhook limit (UserError from withinWebhookLimit).
+      if (err instanceof UserError) return fail("limit");
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
         // Already linked to this project (connected twice, e.g. in two tabs).
         const existing = await prisma.githubInstallation.findUniqueOrThrow({
@@ -171,6 +159,7 @@ export async function GET(req: NextRequest) {
         });
         return redirectTo(`/webhooks/${existing.webhookId}`);
       }
+      // A database or billing failure: not a limit, so not shown as one (reported by onRequestError).
       throw err;
     }
 
@@ -189,22 +178,8 @@ export async function GET(req: NextRequest) {
       select: { webhookId: true },
     });
     if (existing) return redirectTo(`/webhooks/${existing.webhookId}`);
-  } else if (params.get("start") !== "1") {
-    return fail("install");
+    return redirectTo(`/webhooks/github?installation_id=${installationParam}`);
   }
-
-  const nonce = randomBytes(32).toString("base64url");
-  const res = NextResponse.redirect(
-    authorizeUrl(config, nonce, new URL(CALLBACK_PATH, baseUrl()).toString()),
-  );
-  const state: ConnectState = { nonce, installationId: installationParam, orgId };
-  res.cookies.set(COOKIE, JSON.stringify(state), {
-    httpOnly: true,
-    // Lax so the cookie survives the top-level redirect back from github.com.
-    sameSite: "lax",
-    secure: baseUrl().startsWith("https://"),
-    path: CALLBACK_PATH,
-    maxAge: 600,
-  });
-  return res;
+  if (params.get("start") === "1") return redirectTo("/webhooks/github");
+  return fail("install");
 }

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { RotateCcw, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { getChannelMeta } from "@/channels/meta";
 
 interface Delivery {
@@ -62,7 +63,7 @@ export function DeliveriesTable({
   const handleResend = useCallback(async (deliveryId: string) => {
     setResending((prev) => ({ ...prev, [deliveryId]: true }));
     try {
-      await resendDelivery(deliveryId);
+      unwrap(await resendDelivery(deliveryId));
       toast.success("Delivery queued");
       await loadDeliveries();
     } catch (err) {
@@ -75,7 +76,7 @@ export function DeliveriesTable({
   async function handleResendAll() {
     setResendingAll(true);
     try {
-      const count = await resendFailedDeliveries(messageId);
+      const count = unwrap(await resendFailedDeliveries(messageId));
       toast.success(`${count} deliver${count === 1 ? "y" : "ies"} queued`);
       await loadDeliveries();
     } catch (err) {

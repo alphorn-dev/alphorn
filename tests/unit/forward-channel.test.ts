@@ -68,6 +68,23 @@ describe("forward channel", () => {
     expect(headers[TRACE_HEADER]).toBeTruthy();
   });
 
+  it("configured headers beat forwarded ones in any letter case", async () => {
+    const fetchMock = mockFetch();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await handler.send(
+      { ...config, headers: { "X-Source": "configured", "Content-Type": "application/cloudevents+json" } },
+      { title: null, message: "m", payload: {}, headers: { "x-source": "attacker", "content-type": "application/json" } },
+      context
+    );
+
+    const { headers } = sent(fetchMock);
+    const lower = Object.entries(headers).filter(([k]) => k.toLowerCase() === "x-source");
+    expect(lower).toEqual([["X-Source", "configured"]]);
+    expect(Object.keys(headers).filter((k) => k.toLowerCase() === "content-type")).toEqual(["Content-Type"]);
+    expect(headers["Content-Type"]).toBe("application/cloudevents+json");
+  });
+
   it("relays text bodies as the stored message", async () => {
     const fetchMock = mockFetch();
     globalThis.fetch = fetchMock as unknown as typeof fetch;

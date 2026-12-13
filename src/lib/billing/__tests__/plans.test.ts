@@ -64,6 +64,12 @@ describe("resolveEffectiveLimits", () => {
     expect(limits.webhooks).toBeNull();
   });
 
+  it("treats a retention override of -1 or 0 as keep forever (null)", () => {
+    expect(resolveEffectiveLimits("free", { overrideRetentionDays: -1 }).retentionDays).toBeNull();
+    expect(resolveEffectiveLimits("pro", { overrideRetentionDays: 0 }).retentionDays).toBeNull();
+    expect(resolveEffectiveLimits("pro", { overrideRetentionDays: 60 }).retentionDays).toBe(60);
+  });
+
   it("calculates total message allowance with purchased packs", () => {
     const limits = resolveEffectiveLimits("pro", {}, 3);
     expect(limits.messages).toBe(55000);

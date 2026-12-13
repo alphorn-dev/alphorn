@@ -2,13 +2,18 @@
 
 import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
+import { reportAdminAction } from "@/lib/security";
 import { getOrgLimits } from "@/lib/billing/subscription";
+import { withinChannelLimit } from "@/lib/webhook-limit";
 import { getChannel } from "@/channels";
 import { generateChannelId, generatePublicId } from "@/lib/api-key";
 import { revalidatePath } from "next/cache";
-import { resourceNameSchema } from "@/lib/schemas";
+import { idSchema, resourceNameSchema } from "@/lib/schemas";
+import { z } from "zod";
+import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 import type { Prisma } from "@/generated/prisma/client";
 import { decryptJson, encryptJson } from "@/lib/crypto/secrets";
+import { isExternalDeliveryError, isPermanentChannelError } from "@/channels/errors";
 
 export async function getChannelsForOrg() {
   const session = await requireSession();
@@ -37,9 +42,14 @@ export async function getChannelsForOrg() {
 
 const CHANNEL_STATS_DAYS = 30;
 
+const channelTypeSchema = z.string().min(1).max(64);
+// Shape only: each handler's configSchema validates the contents.
+const channelConfigSchema = z.record(z.string(), z.unknown());
+
 /** Delivery counts and the most recent failure for a channel, last CHANNEL_STATS_DAYS. */
 export async function getChannelDeliveryStats(channelId: string) {
   const { orgId } = await requireOrgSession();
+  channelId = idSchema.parse(channelId);
   const since = new Date(Date.now() - CHANNEL_STATS_DAYS * 24 * 60 * 60 * 1000);
   const where = { channelId, channel: { organizationId: orgId }, createdAt: { gte: since } };
 
@@ -71,6 +81,7 @@ export async function getChannelDeliveryStats(channelId: string) {
 /** Read-only channel summary for any member: no config (credentials). */
 export async function getChannelSummary(id: string) {
   const { orgId } = await requireOrgSession();
+  id = idSchema.parse(id);
 
   return prisma.channel.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -91,6 +102,7 @@ export async function getChannelSummary(id: string) {
 export async function getChannelById(id: string) {
   // Returns the full row including config (credentials) - admin/owner only.
   const { orgId } = await requireAdminOrOwner();
+  id = idSchema.parse(id);
 
   const channel = await prisma.channel.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
@@ -98,46 +110,50 @@ export async function getChannelById(id: string) {
   return channel && { ...channel, config: decryptJson(channel.config) };
 }
 
+const createChannelSchema = z.object({
+  name: resourceNameSchema,
+  type: channelTypeSchema,
+  config: channelConfigSchema,
+});
+
 export async function createChannel(data: {
   name: string;
   type: string;
   config: Record<string, unknown>;
-}) {
-  const { orgId } = await requireAdminOrOwner();
+}): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const input = createChannelSchema.parse(data);
 
-  const limits = await getOrgLimits(orgId);
-  if (limits?.channels !== null && limits?.channels !== undefined) {
-    const currentCount = await prisma.channel.count({
-      where: { organizationId: orgId, deletedAt: null },
-    });
-    if (currentCount >= limits.channels) {
-      throw new Error(
-        `Channel limit reached (${limits.channels}). Upgrade your plan for more.`,
-      );
-    }
-  }
+    const handler = getChannel(input.type);
+    if (!handler) throw new UserError(`Unknown channel type: ${input.type}`);
 
-  const handler = getChannel(data.type);
-  if (!handler) throw new Error(`Unknown channel type: ${data.type}`);
+    // Persist the parsed config so Zod defaults/coercions (port numbers, default
+    // server URLs, HTTP method) are stored, not the raw form strings.
+    const config = handler.configSchema.parse(input.config);
 
-  // Persist the parsed config so Zod defaults/coercions (port numbers, default
-  // server URLs, HTTP method) are stored, not the raw form strings.
-  const config = handler.configSchema.parse(data.config);
+    await withinChannelLimit(orgId, (tx) =>
+      tx.channel.create({
+        data: {
+          id: generateChannelId(),
+          name: input.name,
+          type: input.type,
+          config: encryptJson(config) as Prisma.InputJsonValue,
+          organizationId: orgId,
+          publicId: crypto.randomUUID(),
+        },
+      }),
+    );
 
-  const channel = await prisma.channel.create({
-    data: {
-      id: generateChannelId(),
-      name: resourceNameSchema.parse(data.name),
-      type: data.type,
-      config: encryptJson(config) as Prisma.InputJsonValue,
-      organizationId: orgId,
-      publicId: crypto.randomUUID(),
-    },
+    revalidatePath("/channels");
   });
-
-  revalidatePath("/channels");
-  return channel;
 }
+
+const updateChannelSchema = z.object({
+  name: resourceNameSchema,
+  config: channelConfigSchema,
+  enabled: z.boolean(),
+});
 
 export async function updateChannel(
   id: string,
@@ -146,102 +162,142 @@ export async function updateChannel(
     config: Record<string, unknown>;
     enabled: boolean;
   }
-) {
-  const { orgId } = await requireAdminOrOwner();
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    id = idSchema.parse(id);
+    const input = updateChannelSchema.parse(data);
 
-  const existing = await prisma.channel.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
-  });
-  if (!existing) throw new Error("Channel not found");
+    const existing = await prisma.channel.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Channel not found");
 
-  // Re-enabling must respect the plan limit enforcePlanLimits applies on
-  // downgrade (counted over enabled rows, unlike creation).
-  if (data.enabled && !existing.enabled) {
-    const limits = await getOrgLimits(orgId);
-    if (limits?.channels !== null && limits?.channels !== undefined) {
-      const enabledCount = await prisma.channel.count({
-        where: { organizationId: orgId, enabled: true, deletedAt: null },
-      });
-      if (enabledCount >= limits.channels) {
-        throw new Error(
-          `Channel limit reached (${limits.channels} enabled). Upgrade your plan or disable another channel.`,
-        );
+    // Re-enabling must respect the plan limit enforcePlanLimits applies on
+    // downgrade (counted over enabled rows, unlike creation).
+    if (input.enabled && !existing.enabled) {
+      const limits = await getOrgLimits(orgId);
+      if (limits?.channels !== null && limits?.channels !== undefined) {
+        const enabledCount = await prisma.channel.count({
+          where: { organizationId: orgId, enabled: true, deletedAt: null },
+        });
+        if (enabledCount >= limits.channels) {
+          throw new UserError(
+            `Channel limit reached (${limits.channels} enabled). Upgrade your plan or disable another channel.`,
+          );
+        }
       }
     }
+
+    const handler = getChannel(existing.type);
+    if (!handler) throw new Error(`Unknown channel type: ${existing.type}`);
+    const config = handler.configSchema.parse(input.config);
+
+    await prisma.channel.update({
+      where: { id: existing.id },
+      data: {
+        name: input.name,
+        config: encryptJson(config) as Prisma.InputJsonValue,
+        enabled: input.enabled,
+      },
+    });
+
+    revalidatePath("/channels");
+  });
+}
+
+export async function deleteChannel(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    id = idSchema.parse(id);
+
+    const existing = await prisma.channel.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!existing) throw new UserError("Channel not found");
+
+    // Soft delete: a hard delete cascades through Delivery and wipes history
+    // (same reasoning as the Webhook soft delete). Drop the webhook links so the
+    // channel disappears from routing and the webhook cache immediately. The
+    // config (credentials) is wiped: the worker never sends to a deleted channel.
+    await prisma.$transaction([
+      prisma.webhookChannel.deleteMany({
+        where: { channelId: existing.id, channel: { organizationId: orgId } },
+      }),
+      prisma.channel.update({
+        where: { id: existing.id },
+        data: { deletedAt: new Date(), enabled: false, config: {} },
+      }),
+    ]);
+    void reportAdminAction(session.user.id, "channel.delete", `channel:${existing.id}`);
+    revalidatePath("/channels");
+    revalidatePath("/webhooks");
+  });
+}
+
+// The provider's own error (bad token, unknown chat, 4xx body) is what the
+// user needs to fix the config, so it is returned instead of masked. Cut to
+// the 200 characters showError() still displays. Our own bugs stay thrown.
+async function runChannelTest(test: () => Promise<void>) {
+  try {
+    await test();
+  } catch (err) {
+    if (err instanceof Error && (isPermanentChannelError(err) || isExternalDeliveryError(err))) {
+      throw new UserError(err.message.slice(0, 200));
+    }
+    throw err;
   }
-
-  const handler = getChannel(existing.type);
-  if (!handler) throw new Error(`Unknown channel type: ${existing.type}`);
-  const config = handler.configSchema.parse(data.config);
-
-  const channel = await prisma.channel.update({
-    where: { id },
-    data: {
-      name: resourceNameSchema.parse(data.name),
-      config: encryptJson(config) as Prisma.InputJsonValue,
-      enabled: data.enabled,
-    },
-  });
-
-  revalidatePath("/channels");
-  return channel;
 }
 
-export async function deleteChannel(id: string) {
-  const { orgId } = await requireAdminOrOwner();
-
-  const existing = await prisma.channel.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
-  });
-  if (!existing) throw new Error("Channel not found");
-
-  // Soft delete: a hard delete cascades through Delivery and wipes history
-  // (same reasoning as the Webhook soft delete). Drop the webhook links so the
-  // channel disappears from routing and the webhook cache immediately.
-  await prisma.$transaction([
-    prisma.webhookChannel.deleteMany({ where: { channelId: id } }),
-    prisma.channel.update({
-      where: { id },
-      data: { deletedAt: new Date(), enabled: false },
-    }),
-  ]);
-  revalidatePath("/channels");
-  revalidatePath("/webhooks");
-}
+const testChannelConfigSchema = z.object({
+  type: channelTypeSchema,
+  config: channelConfigSchema,
+});
 
 export async function testChannelConfig(data: {
   type: string;
   config: Record<string, unknown>;
-}) {
-  await requireAdminOrOwner();
+}): Promise<ActionResult> {
+  return runAction(async () => {
+    await requireAdminOrOwner();
+    const input = testChannelConfigSchema.parse(data);
 
-  const handler = getChannel(data.type);
-  if (!handler) throw new Error(`Unknown channel type: ${data.type}`);
-  if (!handler.test) throw new Error("This channel does not support testing");
+    const handler = getChannel(input.type);
+    if (!handler) throw new UserError(`Unknown channel type: ${input.type}`);
+    const test = handler.test;
+    if (!test) throw new UserError("This channel does not support testing");
 
-  const parsed = handler.configSchema.parse(data.config);
-  await handler.test(parsed);
+    const parsed = handler.configSchema.parse(input.config);
+    await runChannelTest(() => test(parsed));
+  });
 }
 
-export async function testChannel(id: string) {
-  const { orgId } = await requireAdminOrOwner();
+export async function testChannel(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    id = idSchema.parse(id);
 
-  const channel = await prisma.channel.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
+    const channel = await prisma.channel.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+    });
+    if (!channel) throw new UserError("Channel not found");
+
+    const handler = getChannel(channel.type);
+    if (!handler) throw new Error(`Unknown channel type: ${channel.type}`);
+    const test = handler.test;
+    if (!test) throw new UserError("This channel does not support testing");
+
+    const config = handler.configSchema.parse(decryptJson(channel.config));
+    await runChannelTest(() => test(config));
   });
-  if (!channel) throw new Error("Channel not found");
-
-  const handler = getChannel(channel.type);
-  if (!handler) throw new Error(`Unknown channel type: ${channel.type}`);
-  if (!handler.test) throw new Error("This channel does not support testing");
-
-  await handler.test(handler.configSchema.parse(decryptJson(channel.config)));
 }
 
 export async function getSseConnectionCount(channelId: string): Promise<number> {
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;
   if (!orgId) return 0;
+  channelId = idSchema.parse(channelId);
 
   const channel = await prisma.channel.findFirst({
     where: { id: channelId, organizationId: orgId, type: "sse", deletedAt: null },
@@ -256,20 +312,24 @@ export async function getSseConnectionCount(channelId: string): Promise<number> 
  * New stream URL for an SSE channel. The old URL stops working: new connections get 404, open
  * streams get no further messages (they are keyed by the publicId, see connection-registry).
  */
-export async function regenerateChannelPublicId(channelId: string): Promise<string> {
-  const { orgId } = await requireAdminOrOwner();
+export async function regenerateChannelPublicId(channelId: string): Promise<ActionResult<string>> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    channelId = idSchema.parse(channelId);
 
-  const existing = await prisma.channel.findFirst({
-    where: { id: channelId, organizationId: orgId, type: "sse", deletedAt: null },
-    select: { id: true },
-  });
-  if (!existing) throw new Error("Channel not found");
+    const existing = await prisma.channel.findFirst({
+      where: { id: channelId, organizationId: orgId, type: "sse", deletedAt: null },
+      select: { id: true },
+    });
+    if (!existing) throw new UserError("Channel not found");
 
-  const channel = await prisma.channel.update({
-    where: { id: channelId },
-    data: { publicId: generatePublicId() },
-    select: { publicId: true },
+    const channel = await prisma.channel.update({
+      where: { id: existing.id },
+      data: { publicId: generatePublicId() },
+      select: { publicId: true },
+    });
+    void reportAdminAction(session.user.id, "channel.public_id.regenerate", `channel:${existing.id}`);
+    revalidatePath(`/channels/${existing.id}/edit`);
+    return channel.publicId;
   });
-  revalidatePath(`/channels/${channelId}/edit`);
-  return channel.publicId;
 }

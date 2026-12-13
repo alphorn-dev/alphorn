@@ -35,6 +35,15 @@ export function verificationEmailTemplate(url: string): string {
   `);
 }
 
+export function existingAccountEmailTemplate(baseUrl: string): string {
+  return layout(`
+    <h2 style="margin:0 0 8px;font-size:18px;color:#18181b">You already have an account</h2>
+    <p style="margin:0 0 4px;font-size:14px;color:#52525b;line-height:1.6">Someone tried to sign up with this email address, which already has an account. If that was you, sign in instead.</p>
+    ${button(`${baseUrl}/sign-in`, "Sign In")}
+    <p style="margin:0;font-size:12px;color:#a1a1aa">Forgot your password? <a href="${escapeHtml(`${baseUrl}/forgot-password`)}" style="color:#0d9488">Reset it</a>. If this wasn't you, you can ignore this email: nobody got access to your account.</p>
+  `);
+}
+
 export function invitationEmailTemplate(
   orgName: string,
   inviterName: string,

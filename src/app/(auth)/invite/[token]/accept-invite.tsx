@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 
 export function AcceptInvite({
   token,
@@ -30,7 +31,7 @@ export function AcceptInvite({
   async function handleAccept() {
     setAccepting(true);
     try {
-      await acceptInviteLink(token);
+      unwrap(await acceptInviteLink(token));
       toast.success(`Joined ${organizationName}`);
       router.push("/");
     } catch (err) {

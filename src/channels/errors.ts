@@ -1,6 +1,9 @@
 export class PermanentChannelError extends Error {
-  constructor(message: string) {
+  /** True for operator misconfiguration: no retries, but not the target's fault. */
+  readonly internal: boolean;
+  constructor(message: string, opts?: { internal?: boolean }) {
     super(message);
+    this.internal = opts?.internal ?? false;
     this.name = "PermanentChannelError";
   }
 }
@@ -54,7 +57,8 @@ export function errorLogFields(err: unknown): Record<string, unknown> {
  * Sentry events: one revoked Slack webhook would otherwise file hundreds.
  */
 export function isExternalDeliveryError(err: unknown): boolean {
-  if (isPermanentChannelError(err)) return true;
+  if (isPermanentChannelError(err)) return !err.internal;
+  if (err instanceof Error && err.name.startsWith("PrismaClient")) return false;
   const e = (err ?? {}) as {
     name?: unknown;
     status?: unknown;

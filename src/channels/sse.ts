@@ -31,7 +31,8 @@ registerChannel({
     if (process.env.SSE_MODE === "standalone") {
       if (!process.env.SSE_SERVER_URL || !process.env.SSE_INTERNAL_SECRET) {
         throw new PermanentChannelError(
-          "SSE_MODE=standalone requires SSE_SERVER_URL and SSE_INTERNAL_SECRET to be set"
+          "SSE_MODE=standalone requires SSE_SERVER_URL and SSE_INTERNAL_SECRET to be set",
+          { internal: true }
         );
       }
       // Standalone mode: POST to external SSE server
@@ -50,7 +51,8 @@ registerChannel({
       // local registry would silently go nowhere while being marked delivered.
       if (process.env.MODE === "worker") {
         throw new PermanentChannelError(
-          "SSE channels require the standalone SSE server (SSE_MODE=standalone + SSE_SERVER_URL) when the worker runs separately (MODE=worker)"
+          "SSE channels require the standalone SSE server (SSE_MODE=standalone + SSE_SERVER_URL) when the worker runs separately (MODE=worker)",
+          { internal: true }
         );
       }
       // Embedded mode: write directly to connected clients

@@ -28,9 +28,9 @@ function getTransporter(): Transporter {
       host,
       port,
       secure: port === 465,
-      // 587 is the submission port: refuse to send credentials if a
-      // man-in-the-middle strips the STARTTLS offer.
-      requireTLS: port === 587,
+      // Refuse to send credentials if a man-in-the-middle strips the
+      // STARTTLS offer. Unauthenticated relays (e.g. port 25) stay opportunistic.
+      requireTLS: port !== 465 && (port === 587 || Boolean(user || pass)),
       // Fail fast like the SMTP channel: nodemailer's defaults (up to 10 min)
       // would hang sign-up, password reset and invites.
       connectionTimeout: 15_000,
@@ -45,16 +45,18 @@ function getTransporter(): Transporter {
   return transporter;
 }
 
+/** Resolves with the Message-ID once the SMTP server has accepted the mail. */
 export async function sendMail(
   to: string,
   subject: string,
   html: string,
-): Promise<void> {
+): Promise<string> {
   const transport = getTransporter();
-  await transport.sendMail({
+  const info = await transport.sendMail({
     from: getSmtpConfig().from,
     to,
     subject,
     html,
   });
+  return info.messageId;
 }

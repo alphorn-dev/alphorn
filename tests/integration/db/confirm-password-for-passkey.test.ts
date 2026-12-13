@@ -33,12 +33,12 @@ describe("confirmPasswordForPasskey", () => {
   it("records a confirmation for this session only with the right password", async () => {
     await signedIn();
     expect(await confirmPasswordForPasskey("wrong-password")).toEqual({
-      ok: false,
-      reason: "invalid_password",
+      ok: true,
+      data: { ok: false, reason: "invalid_password" },
     });
     expect(await confirmations()).toBe(0);
 
-    expect(await confirmPasswordForPasskey(PASSWORD)).toEqual({ ok: true });
+    expect(await confirmPasswordForPasskey(PASSWORD)).toEqual({ ok: true, data: { ok: true } });
     expect(await confirmations()).toBe(1);
   });
 
@@ -46,7 +46,7 @@ describe("confirmPasswordForPasskey", () => {
     await signedIn();
     for (let i = 0; i < 5; i++) await confirmPasswordForPasskey("wrong-password");
     const res = await confirmPasswordForPasskey(PASSWORD);
-    expect(res).toMatchObject({ ok: false, reason: "rate_limited" });
+    expect(res).toMatchObject({ ok: true, data: { ok: false, reason: "rate_limited" } });
     expect(await confirmations()).toBe(0);
   });
 });

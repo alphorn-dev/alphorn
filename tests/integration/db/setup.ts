@@ -8,17 +8,10 @@ import "../helpers/test-channel";
 import { prisma } from "@/lib/db";
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { resetTestChannel } from "../helpers/test-channel";
+import { assertTestDatabase } from "./test-database";
 
-const dbUrl = process.env.DATABASE_URL ?? "";
-if (!dbUrl) {
-  throw new Error("DATABASE_URL must be set for integration tests");
-}
-if (!/(test|integration)/i.test(dbUrl)) {
-  throw new Error(
-    `Refusing to run integration tests against ${dbUrl} - database name must contain "test" or "integration". ` +
-      `Point DATABASE_URL at a dedicated test database.`,
-  );
-}
+// Also checked once in global-setup.ts; repeated here because this file truncates.
+assertTestDatabase();
 
 beforeAll(async () => {
   // Warm pg-boss so its schema and queue tables exist before truncation runs.
