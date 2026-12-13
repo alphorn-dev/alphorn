@@ -13,6 +13,7 @@ import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
 import { throttleSignIn } from "./sign-in-throttle";
+import { microsoftEmailVerified } from "./microsoft-email";
 import { clientIp } from "../http/client-ip";
 import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
@@ -341,8 +342,10 @@ export const auth = betterAuth({
         clientId: process.env.MICROSOFT_CLIENT_ID,
         clientSecret: process.env.MICROSOFT_CLIENT_SECRET!,
         tenantId: process.env.MICROSOFT_TENANT_ID || "common",
-        // No session for an email Microsoft does not report as verified (see accountLinking):
-        // the callback redirects to /sign-in?error=email_not_verified instead.
+        // Sign-up and linking to an existing account by email need an email Microsoft vouches
+        // for. Without one: no user, no link, no session (see accountLinking and the user
+        // create hook); the callback redirects to /sign-in with an error instead.
+        mapProfileToUser: (profile) => (microsoftEmailVerified(profile) ? { emailVerified: true } : {}),
         requireEmailVerification: true,
       },
     }),
