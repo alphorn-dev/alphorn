@@ -106,7 +106,7 @@ export default async function WebhooksPage({
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>From an app</DropdownMenuLabel>
                     <DropdownMenuItem
-                      render={<a href="/api/github/callback?start=1" />}
+                      render={<Link href="/webhooks/github" />}
                       className="items-start"
                     >
                       <GitPullRequest className="mt-0.5" />

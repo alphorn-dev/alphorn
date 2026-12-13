@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn(),
   executeRaw: vi.fn(),
+  deleteCounters: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -10,7 +11,7 @@ vi.mock("@/lib/db", () => ({
     organization: { findMany: mocks.findMany },
     // Tagged template: called as (strings, orgIds, cutoff, batchSize).
     $executeRaw: mocks.executeRaw,
-    usageCounter: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    usageCounter: { deleteMany: mocks.deleteCounters },
   },
 }));
 
@@ -58,11 +59,16 @@ describe("retention sweep", () => {
       },
       { id: "override", subscription: sub({ status: "paused", overrideRetentionDays: 60 }) },
       { id: "no-sub", subscription: null },
+      { id: "unlimited", subscription: sub({ overrideRetentionDays: -1 }) },
+      { id: "zero", subscription: sub({ overrideRetentionDays: 0 }) },
     ]);
     mocks.executeRaw.mockResolvedValue(0);
+    mocks.deleteCounters.mockResolvedValue({ count: 0 });
 
     startRetentionSweep();
-    await vi.waitFor(() => expect(mocks.executeRaw).toHaveBeenCalledTimes(3));
+    // The counter cleanup runs last, so every message delete has happened by then.
+    await vi.waitFor(() => expect(mocks.deleteCounters).toHaveBeenCalled());
+    expect(mocks.executeRaw).toHaveBeenCalledTimes(3);
 
     const byDays = new Map<number, string[]>();
     for (const [, orgIds, cutoff] of mocks.executeRaw.mock.calls as [unknown, string[], Date][]) {
@@ -72,5 +78,9 @@ describe("retention sweep", () => {
     expect(byDays.get(30)).toEqual(["active-pro"]);
     expect(byDays.get(7)).toEqual(["paused-pro", "lapsed-pro", "no-sub"]);
     expect(byDays.get(60)).toEqual(["override"]);
+    // -1 and 0 mean keep forever: never part of any delete.
+    const swept = (mocks.executeRaw.mock.calls as [unknown, string[]][]).flatMap(([, ids]) => ids);
+    expect(swept).not.toContain("unlimited");
+    expect(swept).not.toContain("zero");
   });
 });

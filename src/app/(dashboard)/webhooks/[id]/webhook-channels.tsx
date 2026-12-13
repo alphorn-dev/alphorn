@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { getChannelMeta } from "@/channels/meta";
 import { updateWebhookChannels, toggleWebhookChannel } from "../actions";
+import { unwrap } from "@/lib/action-result";
 import { getChannelsForOrg } from "../../channels/actions";
 import { getAllTagsForOrg } from "../../messages/actions";
 import type { FilterDefinition, ChannelSelection } from "@/lib/filter/schema";
@@ -69,7 +70,7 @@ export function WebhookChannels({ webhookId, channels: initialChannels, isAdminO
   async function handleToggle(channelId: string, enabled: boolean) {
     setTogglingChannels((prev) => new Set(prev).add(channelId));
     try {
-      await toggleWebhookChannel(webhookId, channelId, enabled);
+      unwrap(await toggleWebhookChannel(webhookId, channelId, enabled));
       setChannels((prev) =>
         prev.map((wc) =>
           wc.channelId === channelId ? { ...wc, enabled } : wc
@@ -99,12 +100,12 @@ export function WebhookChannels({ webhookId, channels: initialChannels, isAdminO
 
     setSaving(true);
     try {
-      await updateWebhookChannels(webhookId, {
+      unwrap(await updateWebhookChannels(webhookId, {
         channelIds: selectedChannels.map((s) => s.channelId),
         channelFilters: Object.fromEntries(
           selectedChannels.map((s) => [s.channelId, s.filter])
         ),
-      });
+      }));
       toast.success("Channels updated");
       setEditing(false);
     } catch (err) {

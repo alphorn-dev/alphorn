@@ -22,6 +22,7 @@ import { ChannelIcon } from "@/components/channel-icons";
 import { BellOff } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import type { ChannelOption } from "@/channels/types";
 
 const typeLabels: Record<string, string> = {
@@ -58,10 +59,10 @@ export function SettingsForm({
   async function handleSave() {
     setSaving(true);
     try {
-      await updateOrgSettings({
+      unwrap(await updateOrgSettings({
         failureNotificationChannelId:
           failureNotificationChannelId === "none" ? null : failureNotificationChannelId,
-      });
+      }));
       toast.success("Settings saved");
     } catch (err) {
       showError(err, "Failed to save");

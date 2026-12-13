@@ -1,4 +1,4 @@
-// Adds the files worker.mjs needs at runtime to .next/standalone, the same way
+// Adds the files worker.mjs and sse-server.mjs need at runtime to .next/standalone, the same way
 // `output: "standalone"` does for server.js. Lets the Docker image ship only
 // traced node_modules instead of the full production install.
 import nft from "next/dist/compiled/@vercel/nft/index.js";
@@ -14,7 +14,7 @@ const otelHook = path.relative(
   root,
   fileURLToPath(import.meta.resolve("@opentelemetry/instrumentation/hook.mjs")),
 );
-const { fileList } = await nft.nodeFileTrace(["worker.mjs", "otel.mjs", otelHook], { base: root });
+const { fileList } = await nft.nodeFileTrace(["worker.mjs", "sse-server.mjs", "otel.mjs", otelHook], { base: root });
 
 for (const rel of fileList) {
   const src = path.join(root, rel);

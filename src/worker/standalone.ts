@@ -15,22 +15,31 @@ if (process.env.SENTRY_DSN) {
       : undefined,
     environment: process.env.SENTRY_ENVIRONMENT || "production",
     release: APP_VERSION,
+    // otel.mjs owns the tracer provider when OpenTelemetry is on (one provider per process).
+    enableOpenTelemetrySetup: !process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
     ...sentryScrubOptions,
   });
 }
 
+// Exit non-zero on a fatal error so an on-failure restart policy restarts the worker.
+async function exitFatal(err: unknown, msg: string): Promise<never> {
+  const error = err instanceof Error ? err : new Error(String(err));
+  logger.fatal({ err: error, error: error.message }, msg);
+  await Sentry.flush(2000).catch(() => {});
+  process.exit(1);
+}
+
 process.on("uncaughtException", (err) => {
-  logger.fatal({ err, error: err.message }, "Uncaught exception in worker");
+  void exitFatal(err, "Uncaught exception in worker");
 });
 process.on("unhandledRejection", (reason) => {
-  const err = reason instanceof Error ? reason : new Error(String(reason));
-  logger.error({ err, error: err.message }, "Unhandled promise rejection in worker");
+  void exitFatal(reason, "Unhandled promise rejection in worker");
 });
 
 configureEgressProxy();
 startSecretEncryption();
 logger.info({ component: "worker", mode: "standalone" }, "Starting Alphorn worker");
-await startWorker();
+await startWorker().catch((err) => exitFatal(err, "Worker failed to start"));
 
 async function shutdown() {
   // Finish in-flight deliveries; a hard exit leaves them PROCESSING until the

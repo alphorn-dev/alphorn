@@ -20,6 +20,9 @@ services:
         fromDatabase:
           name: alphorn-db
           property: connectionString
+      # base64-encoded 256-bit value, the format ENCRYPTION_KEY requires.
+      - key: ENCRYPTION_KEY
+        generateValue: true
 
 databases:
   - name: alphorn-db
@@ -27,3 +30,4 @@ databases:
     user: alphorn
     postgresMajorVersion: "18"
     plan: basic-256mb
+    ipAllowList: [] # internal connections only

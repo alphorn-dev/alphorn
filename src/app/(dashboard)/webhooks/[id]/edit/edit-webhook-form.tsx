@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { updateWebhook, deleteWebhook } from "../../actions";
+import { unwrap } from "@/lib/action-result";
 import type { FilterDefinition, ChannelSelection } from "@/lib/filter/schema";
 import { ChannelSelector } from "@/components/channel-selector";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -84,7 +85,7 @@ export default function EditWebhookForm({
 
     setSaving(true);
     try {
-      await updateWebhook(webhook.id, {
+      unwrap(await updateWebhook(webhook.id, {
         name,
         description: description || undefined,
         enabled,
@@ -98,7 +99,7 @@ export default function EditWebhookForm({
         messageTemplate: templates.messageTemplate || null,
         tagsTemplate: templates.tagsTemplate || null,
         priorityTemplate: templates.priorityTemplate || null,
-      });
+      }));
       toast.success("Webhook updated");
       router.push(`/webhooks/${webhook.id}`);
     } catch (err) {
@@ -111,7 +112,7 @@ export default function EditWebhookForm({
   async function handleDelete() {
     setDeleting(true);
     try {
-      await deleteWebhook(webhook.id);
+      unwrap(await deleteWebhook(webhook.id));
       toast.success("Webhook deleted");
       router.push("/webhooks");
     } catch (err) {

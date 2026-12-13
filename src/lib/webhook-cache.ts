@@ -85,16 +85,18 @@ const generations = (globalForCache.webhookCacheGenerations ??= {
 interface ListenerState {
   client: Client | null;
   starting: Promise<void> | null;
-  // When false, we've tried and failed to set up LISTEN (e.g. DATABASE_URL
-  // unreachable). The cache still works in TTL-only mode.
-  available: boolean;
+  // Set after a failed LISTEN setup (e.g. database restarting): no new attempt
+  // before this timestamp. The cache works in TTL-only mode meanwhile.
+  retryAfter: number;
 }
+
+const LISTEN_RETRY_MS = 60_000;
 
 function getListenerState(): ListenerState {
   return (globalForCache.webhookCacheListener ??= {
     client: null,
     starting: null,
-    available: true,
+    retryAfter: 0,
   });
 }
 
@@ -149,7 +151,7 @@ function handleInvalidate(payload: string): void {
 
 async function startListener(): Promise<void> {
   const state = getListenerState();
-  if (state.client || !state.available) return;
+  if (state.client || Date.now() < state.retryAfter) return;
   if (state.starting) return state.starting;
 
   state.starting = (async () => {
@@ -163,12 +165,15 @@ async function startListener(): Promise<void> {
         { component: "webhook-cache", err: err.message },
         "LISTEN client error - cache falls back to TTL-only until reconnect",
       );
-      // Drop client; next cache miss will retry startListener.
-      state.client = null;
+      // Drop and close the client; next cache miss will retry startListener.
+      if (state.client === client) state.client = null;
+      void client.end().catch(() => {});
       flushCache("listener-error");
     });
     client.on("end", () => {
+      if (state.client !== client) return;
       state.client = null;
+      logger.warn({ component: "webhook-cache" }, "LISTEN connection ended - reconnecting on next cache miss");
     });
     try {
       await client.connect();
@@ -181,9 +186,9 @@ async function startListener(): Promise<void> {
           component: "webhook-cache",
           err: err instanceof Error ? err.message : String(err),
         },
-        "Could not start LISTEN - cache will operate in TTL-only mode",
+        "Could not start LISTEN - TTL-only mode, retrying in 60 s",
       );
-      state.available = false;
+      state.retryAfter = Date.now() + LISTEN_RETRY_MS;
       try {
         await client.end();
       } catch {
@@ -287,7 +292,7 @@ export async function getCachedWebhook(
   // for it - if it fails we fall back to TTL-only, and in the meantime this
   // request still gets the fresh row it just fetched.
   const state = getListenerState();
-  if (state.available && !state.client && !state.starting) {
+  if (!state.client && !state.starting && Date.now() >= state.retryAfter) {
     void startListener();
   }
 

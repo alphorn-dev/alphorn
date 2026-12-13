@@ -235,4 +235,61 @@ describe("extractFromText", () => {
     const result = extractFromText("body", new Headers({ "x-priority": "urgent" }));
     expect(result.priority).toBeNull();
   });
+
+  it("normalizes X-Tags: trimmed, unique, at most 20 of 50 characters", () => {
+    const header = [" a ", "a", "", "b".repeat(80), ...Array.from({ length: 40 }, (_, i) => `t${i}`)].join(",");
+    const result = extractFromText("body", new Headers({ "x-tags": header }));
+    expect(result.tags).toHaveLength(20);
+    expect(result.tags[0]).toBe("a");
+    expect(result.tags[1]).toBe("b".repeat(50));
+    expect(new Set(result.tags).size).toBe(20);
+  });
 });
+
+describe("tag and template limits", () => {
+  const templates = {
+    titleTemplate: null,
+    messageTemplate: null,
+    tagsTemplate: null,
+    priorityTemplate: null,
+  };
+
+  it("caps payload tags to 20 unique tags of 50 characters", () => {
+    const tags = [" x ", "x", ...Array.from({ length: 150_000 }, (_, i) => `tag-${i}`), "y".repeat(99)];
+    const result = extractFromPayload({ body: { message: "m", tags }, headers: {}, mode: "none", templates });
+    expect(result.tags).toHaveLength(20);
+    expect(result.tags[0]).toBe("x");
+  });
+
+  it("stays bounded for a tags template that repeats a 1 MB value", () => {
+    const body = { a: "x,".repeat(500_000) };
+    const started = Date.now();
+    const result = extractFromPayload({
+      body,
+      headers: {},
+      mode: "template",
+      templates: { ...templates, tagsTemplate: "{a}".repeat(166), titleTemplate: "{a}{a}", messageTemplate: "{a}".repeat(166) },
+    });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.tags).toEqual(["x"]);
+    expect(result.title).toHaveLength(200);
+    expect(result.message).toHaveLength(4000);
+  });
+
+  it("caps template tags with more than 20 entries", () => {
+    const body = { t: Array.from({ length: 30 }, (_, i) => `t${i}`).join(",") };
+    const result = extractFromPayload({ body, headers: {}, mode: "template", templates: { ...templates, tagsTemplate: "{t}" } });
+    expect(result.tags).toHaveLength(20);
+  });
+
+  it("does not expose credential or proxy headers to templates", () => {
+    const result = extractFromPayload({
+      body: {},
+      headers: { token: "secret", session: "s", "x-pathname": "/n/pub", "content-type": "text/plain" },
+      mode: "template",
+      templates: { ...templates, messageTemplate: "[{$headers.token}{$headers.session}]" },
+    });
+    expect(result.message).toBe("[]");
+  });
+});
+

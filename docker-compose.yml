@@ -33,5 +33,13 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Egress proxy for outbound channel requests. Without EGRESS_PROXY_URL,
+  # channel URLs (webhooks, Mattermost, ntfy, ...) are fetched directly and can
+  # reach internal addresses: Alphorn relies on this proxy for SSRF protection.
+  # To enable: uncomment, then set EGRESS_PROXY_URL=http://smokescreen:4750 in .env.
+  # smokescreen:
+  #   image: ghcr.io/stripe/smokescreen:v1.0.1
+  #   restart: unless-stopped
+
 volumes:
   pgdata:

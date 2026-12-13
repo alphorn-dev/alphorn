@@ -27,6 +27,7 @@ reviews/
 /build
 /worker.mjs
 /otel.mjs
+/sse-server.mjs
 
 # worktrees
 /.worktrees

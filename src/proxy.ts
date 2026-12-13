@@ -8,10 +8,10 @@ import { signOutUser } from "@/lib/auth/security-hooks";
 // Pulseward block lists and the hammering rule on API routes and pages (inert without a key); a
 // blocked account or "Require new sign-in" in Pulseward signs the user out (signOutUser). Not on:
 // health checks (monitors), session keeping (useSession polls get-session; blocking it signs
-// out everyone behind a shared IP), SSE streams (long-lived, reconnect often), and webhooks
-// from Paddle/GitHub (many tenants behind few sender IPs), Better Auth's reset link (the token
-// is in the path and would reach Pulseward as the route; Better Auth rate-limits it). Scanner paths (/.env, /.git/, ...)
-// are reported on every path the matcher below lets through.
+// out everyone behind a shared IP), SSE streams (long-lived, reconnect often), and Better Auth's
+// reset link (the token is in the path and would reach Pulseward as the route; Better Auth
+// rate-limits it). Webhooks never reach the proxy (see the matcher). Scanner paths (/.env,
+// /.git/, ...) are reported on every path the matcher below lets through.
 const UNGUARDED_API = [
   "/api/health",
   "/api/sentry-config",
@@ -19,12 +19,10 @@ const UNGUARDED_API = [
   "/api/auth/sign-out",
   "/api/auth/reset-password/",
   "/api/stream/",
-  "/api/paddle/webhook",
-  "/api/github/webhook",
 ];
 const guardApp = securityProxy(security, {
-  // Pages too, so a blocked user browsing is signed out; never public pages (the webhook receiver
-  // /n/, and invite/reset links whose token is in the path and would reach Pulseward as the route).
+  // Pages too, so a blocked user browsing is signed out; never public pages (invite/reset links
+  // whose token is in the path and would reach Pulseward as the route).
   match: (p) => (p.startsWith("/api/") ? !UNGUARDED_API.some((u) => p.startsWith(u)) : !publicPaths.some((u) => p.startsWith(u))),
   user: signedInUser,
   signOut: (request, user) => signOutUser(request as NextRequest, user),
@@ -52,12 +50,9 @@ const publicPaths = [
   "/invite",
   "/accept-invitation",
   "/api/auth",
-  "/n/",
   "/api/stream/",
   "/api/health",
   "/api/sentry-config",
-  "/api/paddle/webhook",
-  "/api/github/webhook",
 ];
 
 /**
@@ -90,7 +85,8 @@ export async function proxy(request: NextRequest) {
 
     if (!sessionToken) {
       const signInUrl = new URL("/sign-in", request.url);
-      signInUrl.searchParams.set("redirect", pathname);
+      // With the query string (filters, callback params); sign-in passes it through sanitizeRedirect.
+      signInUrl.searchParams.set("redirect", pathname + request.nextUrl.search);
       return NextResponse.redirect(signInUrl);
     }
   }
@@ -112,8 +108,12 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
+// Webhook receivers (/n/, Paddle, GitHub) are left out: they are public and outside the guard
+// (/n/ runs its own Pulseward check), and the proxy would buffer their bodies (up to
+// proxyClientMaxBodySize) before the receivers' own size limits apply, and add the request
+// headers above to stored messages.
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|logo.svg|og-image.png|sitemap.xml|robots.txt|openapi.json).*)",
+    "/((?!n/[^/]+/?$|api/paddle/webhook/?$|api/github/webhook/?$|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|logo.svg|og-image.png|sitemap.xml|robots.txt|openapi.json).*)",
   ],
 };

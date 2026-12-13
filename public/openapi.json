@@ -55,7 +55,7 @@
             "name": "X-Tags",
             "in": "header",
             "required": false,
-            "description": "Plain-text bodies only: comma-separated tags.",
+            "description": "Plain-text bodies only: comma-separated tags. At most 20 tags are kept, each truncated to 50 characters.",
             "schema": { "type": "string", "examples": ["deploy,production"] }
           }
         ],
@@ -167,7 +167,7 @@
           "message": { "type": "string", "description": "Notification body. Truncated to 4,000 characters. If no message is found, the whole body is used." },
           "priority": { "type": "number", "minimum": 1, "maximum": 5, "description": "1 (lowest) to 5 (urgent). Rounded and clamped into 1-5. Must be a JSON number; a string is ignored." },
           "tags": {
-            "description": "Tags for filtering. A comma-separated string also works.",
+            "description": "Tags for filtering. A comma-separated string also works. Trimmed and deduplicated; at most 20 tags are kept, each truncated to 50 characters.",
             "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "string" }]
           },
           "payload": { "type": "object", "description": "Extra structured data for payload filters and templates.", "additionalProperties": true }
@@ -182,7 +182,7 @@
     },
     "responses": {
       "InvalidBody": {
-        "description": "The Content-Type declares JSON but the body is not valid JSON, or not a JSON object.",
+        "description": "The Content-Type declares JSON but the body is not valid JSON, or not a JSON object; or a JSON body is nested deeper than 64 levels or contains a number out of range.",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Invalid JSON body" } } }
       },
       "Unauthorized": {

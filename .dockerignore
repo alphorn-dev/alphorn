@@ -7,9 +7,11 @@ node_modules
 .idea
 *.md
 docker-compose.yml
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
+.worktrees
+.playwright-mcp
 
 # Tests and coverage
 tests
@@ -23,6 +25,7 @@ coverage
 # Build artifacts (regenerated inside the image)
 worker.mjs
 otel.mjs
+sse-server.mjs
 tsconfig.tsbuildinfo
 
 # Logs

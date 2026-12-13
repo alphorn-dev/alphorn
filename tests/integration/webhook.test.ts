@@ -351,6 +351,92 @@ describe("POST /n/:publicId - webhook receiver", () => {
     expect(call.payloadJson).not.toMatch(/\u0000|\\u0000/);
   });
 
+  describe("crafted bodies that Postgres would reject never throw", () => {
+    async function send(body: string, contentType = "application/json") {
+      mocks.persistMessage.mockResolvedValue({ messageId: "msg_1" });
+      mocks.getCachedWebhook.mockResolvedValue(buildWebhook({}));
+      const { POST } = await import("@/app/n/[publicId]/route");
+      return POST(
+        new NextRequest("https://notifex.test/n/public_1", {
+          method: "POST",
+          headers: { "content-type": contentType },
+          body,
+        }),
+        { params: Promise.resolve({ publicId: "public_1" }) }
+      );
+    }
+
+    it("strips a \\u0000 escape that only forms after stripping raw NULs", async () => {
+      const res = await send('{"message":"a\\\u0000u0000b","k\\u0000":"v"}');
+      expect(res.status).toBe(201);
+      const call = mocks.persistMessage.mock.calls[0][0];
+      expect(call.message).toBe("ab");
+      expect(call.payloadJson).not.toMatch(/\u0000|\\u0000/);
+      expect(JSON.parse(call.payloadJson)).toEqual({ message: "ab", k: "v" });
+    });
+
+    it("does not store raw text whose dropped duplicate key still holds a NUL escape", async () => {
+      const res = await send('{"a":"\\u0000","a":"x","b":"\\ud800","b":"y"}');
+      expect(res.status).toBe(201);
+      expect(mocks.persistMessage.mock.calls[0][0].payloadJson).toBe('{"a":"x","b":"y"}');
+    });
+
+    it("answers 400, not 500, for the escape-reassembly body from the review", async () => {
+      const res = await send('{"message":"a\\u00\\u000000b"}');
+      expect(res.status).toBe(400);
+    });
+
+    it("repairs lone surrogate escapes in values and keys", async () => {
+      const res = await send('{"message":"x\\ud800y","\\udc00":"v"}');
+      expect(res.status).toBe(201);
+      const call = mocks.persistMessage.mock.calls[0][0];
+      expect(call.message).toBe("x\uFFFDy");
+      expect(call.payloadJson).not.toMatch(/\\ud[89a-f]/i);
+    });
+
+    it("rejects numbers out of range with 400", async () => {
+      const res = await send('{"message":"m","n":[1e999999]}');
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: "JSON body contains a number out of range" });
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+    });
+
+    it("re-serializes number literals jsonb rejects but V8 reads as finite", async () => {
+      const res = await send('{"message":"m","n":1e-2000}');
+      expect(res.status).toBe(201);
+      expect(mocks.persistMessage.mock.calls[0][0].payloadJson).toBe('{"message":"m","n":0}');
+    });
+
+    it("rejects deep nesting with 400 instead of a RangeError", async () => {
+      const depth = 150_000;
+      const res = await send(`{"a":${"[".repeat(depth)}${"]".repeat(depth)}}`);
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: "JSON body is nested too deeply" });
+    });
+
+    it("keeps the raw body for ordinary JSON", async () => {
+      const raw = '{"message":"m","sha":"e1234567","n":[1.5e10]}';
+      const res = await send(raw);
+      expect(res.status).toBe(201);
+      expect(mocks.persistMessage.mock.calls[0][0].payloadJson).toBe(raw);
+    });
+
+    it("strips NULs from text bodies", async () => {
+      const res = await send("a\u0000b", "text/plain");
+      expect(res.status).toBe(201);
+      const call = mocks.persistMessage.mock.calls[0][0];
+      expect(call.message).toBe("ab");
+      expect(call.payload).toBeNull();
+    });
+
+    it("bounds tags from the payload", async () => {
+      const tags = Array.from({ length: 50_000 }, (_, i) => `t${i}`);
+      const res = await send(JSON.stringify({ message: "m", tags }));
+      expect(res.status).toBe(201);
+      expect(mocks.persistMessage.mock.calls[0][0].tags).toHaveLength(20);
+    });
+  });
+
   it("parses a JSON object body sent without a JSON content type (curl -d)", async () => {
     mocks.persistMessage.mockResolvedValue({ messageId: "msg_1" });
     mocks.getCachedWebhook.mockResolvedValue(buildWebhook({}));

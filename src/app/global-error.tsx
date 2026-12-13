@@ -11,7 +11,7 @@ export default function GlobalError({
   unstable_retry: () => void;
 }) {
   useEffect(() => {
-    Sentry.captureException(error);
+    Sentry.captureException(error, { tags: { digest: error.digest } });
   }, [error]);
   return (
     <html lang="en">

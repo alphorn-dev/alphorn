@@ -28,7 +28,14 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   // Only a header the edge overwrites, e.g. cf-ipcountry behind Cloudflare.
   ...(countryHeader && { country: (h: Headers) => h.get(countryHeader) }),
   // info, not warn: logger.warn becomes a Sentry issue, and an unreachable Pulseward must not page.
-  logger: { warn: (msg, meta) => logger.info({ component: "security", ...meta }, msg) },
+  // A refused key (401/403/404) is a configuration error that needs fixing, so that one warns.
+  logger: {
+    warn: (msg, meta) =>
+      ([401, 403, 404].includes(meta?.status as number) ? logger.warn : logger.info)(
+        { component: "security", ...meta },
+        msg,
+      ),
+  },
 }));
 
 /** Client IP, country and current path for events from server actions and server components. */

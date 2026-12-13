@@ -7,6 +7,8 @@ import {
 } from "@/channels/registry";
 import { z } from "zod";
 import type { ChannelHandler } from "@/channels/types";
+import "@/channels/index";
+import { getAllChannelMeta } from "@/channels/meta";
 
 function fakeHandler(type: string): ChannelHandler {
   return {
@@ -62,5 +64,10 @@ describe("channel registry", () => {
   it("a channel that explicitly sets test: undefined has no test()", () => {
     registerChannel({ ...fakeHandler("test-ch-no-test"), test: undefined });
     expect(getChannel("test-ch-no-test")?.test).toBeUndefined();
+  });
+
+  it("index.ts and meta.ts register the same channel types", () => {
+    const real = getChannelTypes().filter((t) => !t.startsWith("test-ch-"));
+    expect(real.sort()).toEqual(getAllChannelMeta().map((m) => m.type).sort());
   });
 });

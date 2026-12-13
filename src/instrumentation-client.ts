@@ -3,7 +3,15 @@ import { APP_VERSION } from "@/lib/version";
 import { sentryScrubOptions } from "@/lib/sentry-scrub";
 
 function init(dsn: string, environment: string, tracesSampleRate: number | undefined) {
-  Sentry.init({ dsn, environment, tracesSampleRate, release: APP_VERSION, ...sentryScrubOptions });
+  Sentry.init({
+    dsn,
+    environment,
+    tracesSampleRate,
+    release: APP_VERSION,
+    ...sentryScrubOptions,
+    // The browser default propagates to its own origin only (our API), so keep it.
+    tracePropagationTargets: undefined,
+  });
 }
 
 if (process.env.NEXT_PUBLIC_SENTRY_DSN) {

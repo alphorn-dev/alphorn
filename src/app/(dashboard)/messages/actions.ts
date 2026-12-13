@@ -12,6 +12,8 @@ import type { FilterDefinition } from "@/lib/filter/schema";
 import { persistMessageAndEnqueueDeliveries } from "@/lib/delivery";
 import { isWithinRetryWindow } from "@/worker/retry-window";
 import { messageOrderBy, parsePageSize } from "./query";
+import { idSchema } from "@/lib/schemas";
+import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 import {
   checkMessageQuotaForSubscription,
   getOrCreateSubscription,
@@ -32,8 +34,29 @@ export interface MessageFilters {
   size?: string;
 }
 
-export async function getMessagesForOrg(filters: MessageFilters = {}) {
+// Comma-separated URL list, bounded in count and item length.
+const csvSchema = <T extends z.ZodType>(item: T, maxItems: number) =>
+  z.preprocess((v) => (typeof v === "string" ? v.split(",") : v), z.array(item).max(maxItems));
+
+// Bounds for URL-controlled filters; normal use stays far below them.
+const messageFiltersSchema = z.object({
+  q: z.string().max(200).optional(),
+  // ponytail: received tags have no length cap, so this one is generous.
+  tag: csvSchema(z.string().max(200), 20).optional(),
+  status: csvSchema(z.enum(DeliveryStatus), 10).optional(),
+  priority: z.string().max(20).optional(),
+  webhook: csvSchema(idSchema, 100).optional(),
+  channel: csvSchema(idSchema, 100).optional(),
+  from: z.string().max(40).optional(),
+  to: z.string().max(40).optional(),
+  page: z.string().max(10).optional(),
+  sort: z.string().max(40).optional(),
+  size: z.string().max(10).optional(),
+});
+
+export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
   const session = await requireSession();
+  const filters = messageFiltersSchema.parse(rawFilters);
   const orgId = session.session.activeOrganizationId;
   const pageSize = parsePageSize(filters.size);
   if (!orgId) return { messages: [], total: 0, page: 1, pageSize };
@@ -46,8 +69,7 @@ export async function getMessagesForOrg(filters: MessageFilters = {}) {
   };
 
   if (filters.tag) {
-    const tags = filters.tag.split(",");
-    where.AND = tags.map((t) => ({ tags: { has: t } }));
+    where.AND = filters.tag.map((t) => ({ tags: { has: t } }));
   }
 
   if (filters.q) {
@@ -74,7 +96,7 @@ export async function getMessagesForOrg(filters: MessageFilters = {}) {
   }
 
   if (filters.webhook) {
-    const webhookIds = filters.webhook.split(",");
+    const webhookIds = filters.webhook;
     if (webhookIds.length === 1) {
       where.webhookId = webhookIds[0];
     } else {
@@ -87,8 +109,8 @@ export async function getMessagesForOrg(filters: MessageFilters = {}) {
   if (filters.status || filters.channel) {
     where.deliveries = {
       some: {
-        ...(filters.status ? { status: { in: filters.status.split(",") as DeliveryStatus[] } } : {}),
-        ...(filters.channel ? { channelId: { in: filters.channel.split(",") } } : {}),
+        ...(filters.status ? { status: { in: filters.status } } : {}),
+        ...(filters.channel ? { channelId: { in: filters.channel } } : {}),
       },
     };
   }
@@ -149,6 +171,7 @@ export async function getAllTagsForOrg(): Promise<string[]> {
 
 export async function getMessageById(id: string) {
   const { orgId } = await requireOrgSession();
+  id = idSchema.parse(id);
 
   return prisma.message.findFirst({
     where: {
@@ -165,65 +188,72 @@ export async function getMessageById(id: string) {
   });
 }
 
-export async function resendDelivery(deliveryId: string) {
-  const { orgId } = await requireAdminOrOwner();
+export async function resendDelivery(deliveryId: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    deliveryId = idSchema.parse(deliveryId);
 
-  const delivery = await prisma.delivery.findFirst({
-    where: {
-      id: deliveryId,
-      channel: { organizationId: orgId },
-    },
+    const delivery = await prisma.delivery.findFirst({
+      where: {
+        id: deliveryId,
+        channel: { organizationId: orgId },
+      },
+    });
+
+    if (!delivery) throw new UserError("Delivery not found");
+    if (delivery.status === "PENDING" || delivery.status === "PROCESSING") {
+      throw new UserError("Delivery is already in progress");
+    }
+    // The worker never sends rows past the retry window, so a resend would sit
+    // PENDING forever.
+    if (!isWithinRetryWindow(delivery.createdAt)) {
+      throw new UserError("Deliveries older than 24 hours can't be resent");
+    }
+
+    await prisma.delivery.update({
+      where: { id: delivery.id },
+      data: { status: "PENDING", lastError: null },
+    });
+
+    const queue = await getQueue();
+    await queue.send(DELIVERY_QUEUE, { deliveryId: delivery.id });
   });
-
-  if (!delivery) throw new Error("Delivery not found");
-  if (delivery.status === "PENDING" || delivery.status === "PROCESSING") {
-    throw new Error("Delivery is already in progress");
-  }
-  // The worker never sends rows past the retry window, so a resend would sit
-  // PENDING forever.
-  if (!isWithinRetryWindow(delivery.createdAt)) {
-    throw new Error("Deliveries older than 24 hours can't be resent");
-  }
-
-  await prisma.delivery.update({
-    where: { id: deliveryId },
-    data: { status: "PENDING", lastError: null },
-  });
-
-  const queue = await getQueue();
-  await queue.send(DELIVERY_QUEUE, { deliveryId });
 }
 
 /** Re-queues every FAILED/STALE delivery of a message still inside the retry window. */
-export async function resendFailedDeliveries(messageId: string): Promise<number> {
-  const { orgId } = await requireAdminOrOwner();
+export async function resendFailedDeliveries(messageId: string): Promise<ActionResult<number>> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    messageId = idSchema.parse(messageId);
 
-  const failed = await prisma.delivery.findMany({
-    where: {
-      messageId,
-      channel: { organizationId: orgId },
-      status: { in: ["FAILED", "STALE"] },
-    },
-    select: { id: true, createdAt: true },
+    const failed = await prisma.delivery.findMany({
+      where: {
+        messageId,
+        channel: { organizationId: orgId },
+        status: { in: ["FAILED", "STALE"] },
+      },
+      select: { id: true, createdAt: true },
+    });
+    // Same window as resendDelivery: the worker skips older rows.
+    const ids = failed.filter((d) => isWithinRetryWindow(d.createdAt)).map((d) => d.id);
+    if (ids.length === 0) throw new UserError("No failed deliveries can be resent");
+
+    await prisma.delivery.updateMany({
+      where: { id: { in: ids }, channel: { organizationId: orgId }, status: { in: ["FAILED", "STALE"] } },
+      data: { status: "PENDING", lastError: null },
+    });
+
+    const queue = await getQueue();
+    await Promise.all(ids.map((deliveryId) => queue.send(DELIVERY_QUEUE, { deliveryId })));
+    return ids.length;
   });
-  // Same window as resendDelivery: the worker skips older rows.
-  const ids = failed.filter((d) => isWithinRetryWindow(d.createdAt)).map((d) => d.id);
-  if (ids.length === 0) throw new Error("No failed deliveries can be resent");
-
-  await prisma.delivery.updateMany({
-    where: { id: { in: ids }, status: { in: ["FAILED", "STALE"] } },
-    data: { status: "PENDING", lastError: null },
-  });
-
-  const queue = await getQueue();
-  await Promise.all(ids.map((deliveryId) => queue.send(DELIVERY_QUEUE, { deliveryId })));
-  return ids.length;
 }
 
 export async function getMessageDeliveries(messageId: string) {
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;
   if (!orgId) return null;
+  messageId = idSchema.parse(messageId);
 
   return prisma.delivery.findMany({
     where: {
@@ -252,6 +282,7 @@ const recentMessageSelect = {
 
 export async function getRecentMessagesForWebhook(webhookId: string) {
   const { orgId } = await requireOrgSession();
+  webhookId = idSchema.parse(webhookId);
   return prisma.message.findMany({
     where: { webhookId, webhook: { organizationId: orgId } },
     select: recentMessageSelect,
@@ -287,6 +318,7 @@ export async function sendTestMessage(
   tags?: string[],
 ): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
   const { orgId } = await requireAdminOrOwner();
+  webhookId = idSchema.parse(webhookId);
   // Same caps as messages received on a webhook (src/lib/webhook-extract).
   ({ title, messageText, priority, tags } = testMessageSchema.parse({ title, messageText, priority, tags }));
 

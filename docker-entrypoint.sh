@@ -21,6 +21,7 @@ if [ -n "$OTEL_EXPORTER_OTLP_ENDPOINT" ]; then
   case "${MODE:-all}" in
     web) otel_service=alphorn-web ;;
     worker) otel_service=alphorn-worker ;;
+    sse) otel_service=alphorn-sse ;;
     *) otel_service=alphorn ;;
   esac
   export OTEL_SERVICE_NAME="${OTEL_SERVICE_NAME:-$otel_service}"
@@ -38,6 +39,10 @@ case "${MODE:-all}" in
     echo "Starting Alphorn (worker only)..."
     exec node $OTEL_IMPORT worker.mjs
     ;;
+  sse)
+    echo "Starting Alphorn (standalone SSE server)..."
+    exec node $OTEL_IMPORT sse-server.mjs
+    ;;
   all)
     echo "Starting Alphorn (web + worker)..."
     # Let instrumentation.node.ts stop the embedded worker gracefully on
@@ -48,7 +53,7 @@ case "${MODE:-all}" in
   *)
     # instrumentation.node.ts only embeds the worker for MODE=all, so a typo
     # would silently run web-only.
-    echo "Unknown MODE '${MODE}': expected all, web, or worker" >&2
+    echo "Unknown MODE '${MODE}': expected all, web, worker, or sse" >&2
     exit 1
     ;;
 esac

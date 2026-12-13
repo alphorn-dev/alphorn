@@ -75,6 +75,19 @@ describe("Pulseward account actions", () => {
     expect((await proxy(page((await signIn(u.email)).cookie))).status).toBe(200);
   });
 
+  it("Require new sign-in keeps the sessions signed in after it", async () => {
+    const u = await signedIn();
+    const since = new Date(Date.now() + 1000);
+    await setPolicy({ stepUp: [{ kind: "account", value: u.userId, since: since.toISOString() }] });
+    // Another device already signed in again after the step-up.
+    const fresh = await signIn(u.email);
+    await prisma.session.updateMany({ where: { token: fresh.cookie.split("=")[1].split(".")[0] }, data: { createdAt: new Date(since.getTime() + 1000) } });
+
+    expect((await proxy(page(u.cookie))).status).toBe(303);
+    expect(await sessions(u.userId)).toBe(1);
+    expect((await proxy(page(fresh.cookie))).status).toBe(200);
+  });
+
   it("never guards public pages, whose paths can carry tokens", async () => {
     const u = await signedIn();
     await setPolicy({ blocklist: [{ kind: "account", value: u.userId }] });

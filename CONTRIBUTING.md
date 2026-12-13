@@ -27,7 +27,7 @@ long-term maintainability of the contribution.
 
 ## Development setup
 
-Requirements: Node.js 20.9+, pnpm, PostgreSQL 18.
+Requirements: Node.js 22.12+, pnpm, PostgreSQL 18.
 
 ```bash
 pnpm install

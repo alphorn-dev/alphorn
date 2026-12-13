@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
 import { reportAdminAction } from "@/lib/security";
 import { getOrgLimits } from "@/lib/billing/subscription";
-import { assertWebhookLimit } from "@/lib/webhook-limit";
+import { withinWebhookLimit } from "@/lib/webhook-limit";
 import { GITHUB_EVENT_IDS } from "@/lib/github/events";
 import {
   generateApiKey,
@@ -17,8 +17,9 @@ import { revalidatePath } from "next/cache";
 import { FilterDefinition as FilterDefinitionSchema } from "@/lib/filter/schema";
 import type { FilterDefinition } from "@/lib/filter/schema";
 import { z } from "zod";
-import { descriptionSchema, resourceNameSchema } from "@/lib/schemas";
+import { descriptionSchema, idSchema, resourceNameSchema } from "@/lib/schemas";
 import { EXTRACT_MODES, type ExtractMode } from "@/lib/webhook-extract/mode";
+import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 
 const templateStringSchema = z
   .string()
@@ -34,18 +35,28 @@ const webhookTemplatesSchema = z.object({
   priorityTemplate: templateStringSchema,
 });
 
-// Returns the parsed filters: stored as parsed, so unknown keys never reach the DB.
-function validateFilters(
-  channelFilters?: Record<string, FilterDefinition | null>,
-): Record<string, FilterDefinition | null> {
-  const parsed: Record<string, FilterDefinition | null> = {};
-  for (const [channelId, filter] of Object.entries(channelFilters ?? {})) {
-    parsed[channelId] = filter === null ? null : FilterDefinitionSchema.parse(filter);
-  }
-  return parsed;
-}
+// Filters are stored as parsed, so unknown keys never reach the DB.
+const channelLinksSchema = z.object({
+  channelIds: z.array(idSchema).max(200, "Too many channels"),
+  channelFilters: z.record(idSchema, FilterDefinitionSchema.nullable()).optional(),
+});
 
 const webhookMetaSchema = z.object({ name: resourceNameSchema, description: descriptionSchema });
+
+const webhookInputSchema = webhookMetaSchema.extend(channelLinksSchema.shape).extend({
+  requireAuth: z.boolean().optional(),
+  extractMode: z.enum(EXTRACT_MODES).optional(),
+  titleTemplate: templateStringSchema,
+  messageTemplate: templateStringSchema,
+  tagsTemplate: templateStringSchema,
+  priorityTemplate: templateStringSchema,
+});
+
+const webhookUpdateSchema = webhookInputSchema.extend({
+  enabled: z.boolean(),
+  requireAuth: z.boolean(),
+  extractMode: z.enum(EXTRACT_MODES),
+});
 
 async function loadLinkEnabledMap(webhookId: string) {
   const links = await prisma.webhookChannel.findMany({
@@ -62,7 +73,7 @@ async function assertChannelsBelongToOrg(channelIds: string[], orgId: string) {
     where: { id: { in: unique }, organizationId: orgId, deletedAt: null },
   });
   if (count !== unique.length) {
-    throw new Error("One or more channels do not belong to this project");
+    throw new UserError("One or more channels do not belong to this project");
   }
 }
 
@@ -95,8 +106,11 @@ export async function getWebhooksForOrg() {
   });
 }
 
-export async function getWebhookById(id: string) {
+export async function getWebhookById(rawId: string) {
   const { orgId } = await requireOrgSession();
+  const parsedId = idSchema.safeParse(rawId);
+  if (!parsedId.success) return null;
+  const id = parsedId.data;
 
   // apiKeyPrefix is safe to display; apiKeyHash and channel configs are not
   // shipped to the client (the detail page is visible to any org member).
@@ -141,52 +155,53 @@ export async function createWebhook(data: {
   messageTemplate?: string | null;
   tagsTemplate?: string | null;
   priorityTemplate?: string | null;
-}) {
-  const { orgId } = await requireAdminOrOwner();
+}): Promise<ActionResult<{ id: string; apiKey: string; publicId: string }>> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const input = webhookInputSchema.parse(data);
+    const filters = input.channelFilters ?? {};
+    await assertChannelsBelongToOrg(input.channelIds, orgId);
 
-  await assertWebhookLimit(orgId);
+    const templates = webhookTemplatesSchema.parse({
+      extractMode: input.extractMode ?? "auto",
+      titleTemplate: input.titleTemplate ?? null,
+      messageTemplate: input.messageTemplate ?? null,
+      tagsTemplate: input.tagsTemplate ?? null,
+      priorityTemplate: input.priorityTemplate ?? null,
+    });
 
-  const meta = webhookMetaSchema.parse({ name: data.name, description: data.description });
-  const filters = validateFilters(data.channelFilters);
-  await assertChannelsBelongToOrg(data.channelIds, orgId);
+    const apiKey = generateApiKey();
+    const webhook = await withinWebhookLimit(orgId, (tx) =>
+      tx.webhook.create({
+        data: {
+          id: generateWebhookId(),
+          name: input.name,
+          description: input.description || null,
+          apiKeyHash: hashApiKey(apiKey),
+          apiKeyPrefix: apiKeyPrefix(apiKey),
+          publicId: generatePublicId(),
+          requireAuth: input.requireAuth ?? false,
+          organizationId: orgId,
+          extractMode: templates.extractMode,
+          titleTemplate: templates.titleTemplate ?? null,
+          messageTemplate: templates.messageTemplate ?? null,
+          tagsTemplate: templates.tagsTemplate ?? null,
+          priorityTemplate: templates.priorityTemplate ?? null,
+          channels: {
+            create: input.channelIds.map((channelId) => ({
+              channelId,
+              filter: filters[channelId] ?? undefined,
+            })),
+          },
+        },
+      }),
+    );
 
-  const templates = webhookTemplatesSchema.parse({
-    extractMode: data.extractMode ?? "auto",
-    titleTemplate: data.titleTemplate ?? null,
-    messageTemplate: data.messageTemplate ?? null,
-    tagsTemplate: data.tagsTemplate ?? null,
-    priorityTemplate: data.priorityTemplate ?? null,
+    revalidatePath("/webhooks");
+    // Return the plaintext key once - it is never recoverable from the DB after
+    // this. The caller shows it to the user and discards it.
+    return { id: webhook.id, apiKey, publicId: webhook.publicId };
   });
-
-  const apiKey = generateApiKey();
-  const webhook = await prisma.webhook.create({
-    data: {
-      id: generateWebhookId(),
-      name: meta.name,
-      description: meta.description || null,
-      apiKeyHash: hashApiKey(apiKey),
-      apiKeyPrefix: apiKeyPrefix(apiKey),
-      publicId: generatePublicId(),
-      requireAuth: data.requireAuth ?? false,
-      organizationId: orgId,
-      extractMode: templates.extractMode,
-      titleTemplate: templates.titleTemplate ?? null,
-      messageTemplate: templates.messageTemplate ?? null,
-      tagsTemplate: templates.tagsTemplate ?? null,
-      priorityTemplate: templates.priorityTemplate ?? null,
-      channels: {
-        create: data.channelIds.map((channelId) => ({
-          channelId,
-          filter: filters[channelId] ?? undefined,
-        })),
-      },
-    },
-  });
-
-  revalidatePath("/webhooks");
-  // Return the plaintext key once - it is never recoverable from the DB after
-  // this. The caller shows it to the user and discards it.
-  return { id: webhook.id, apiKey, publicId: webhook.publicId };
 }
 
 export async function updateWebhook(
@@ -204,137 +219,157 @@ export async function updateWebhook(
     tagsTemplate?: string | null;
     priorityTemplate?: string | null;
   }
-) {
-  const { orgId } = await requireAdminOrOwner();
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const webhookId = idSchema.parse(id);
+    const input = webhookUpdateSchema.parse(data);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
-  });
-  if (!existing) throw new Error("Webhook not found");
+    const existing = await prisma.webhook.findFirst({
+      where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
 
-  // Re-enabling must respect the plan limit enforcePlanLimits applies on
-  // downgrade (counted over enabled rows, unlike creation).
-  if (data.enabled && !existing.enabled) {
-    const limits = await getOrgLimits(orgId);
-    if (limits?.webhooks !== null && limits?.webhooks !== undefined) {
-      const enabledCount = await prisma.webhook.count({
-        where: { organizationId: orgId, enabled: true, deletedAt: null },
-      });
-      if (enabledCount >= limits.webhooks) {
-        throw new Error(
-          `Webhook limit reached (${limits.webhooks} enabled). Upgrade your plan or disable another webhook.`,
-        );
+    // Re-enabling must respect the plan limit enforcePlanLimits applies on
+    // downgrade (counted over enabled rows, unlike creation).
+    if (input.enabled && !existing.enabled) {
+      const limits = await getOrgLimits(orgId);
+      if (limits?.webhooks !== null && limits?.webhooks !== undefined) {
+        const enabledCount = await prisma.webhook.count({
+          where: { organizationId: orgId, enabled: true, deletedAt: null },
+        });
+        if (enabledCount >= limits.webhooks) {
+          throw new UserError(
+            `Webhook limit reached (${limits.webhooks} enabled). Upgrade your plan or disable another webhook.`,
+          );
+        }
       }
     }
-  }
 
-  const meta = webhookMetaSchema.parse({ name: data.name, description: data.description });
-  const filters = validateFilters(data.channelFilters);
-  await assertChannelsBelongToOrg(data.channelIds, orgId);
+    const filters = input.channelFilters ?? {};
+    await assertChannelsBelongToOrg(input.channelIds, orgId);
 
-  const templates = webhookTemplatesSchema.parse({
-    extractMode: data.extractMode,
-    titleTemplate: data.titleTemplate ?? null,
-    messageTemplate: data.messageTemplate ?? null,
-    tagsTemplate: data.tagsTemplate ?? null,
-    priorityTemplate: data.priorityTemplate ?? null,
-  });
+    const templates = webhookTemplatesSchema.parse({
+      extractMode: input.extractMode,
+      titleTemplate: input.titleTemplate ?? null,
+      messageTemplate: input.messageTemplate ?? null,
+      tagsTemplate: input.tagsTemplate ?? null,
+      priorityTemplate: input.priorityTemplate ?? null,
+    });
 
-  // Recreating the links would reset `enabled` to its default and silently
-  // un-mute channels toggled off via toggleWebhookChannel - carry it over.
-  const enabledByChannel = await loadLinkEnabledMap(id);
+    // Recreating the links would reset `enabled` to its default and silently
+    // un-mute channels toggled off via toggleWebhookChannel - carry it over.
+    const enabledByChannel = await loadLinkEnabledMap(existing.id);
 
-  await prisma.$transaction([
-    prisma.webhookChannel.deleteMany({ where: { webhookId: id } }),
-    prisma.webhook.update({
-      where: { id },
-      data: {
-        name: meta.name,
-        description: meta.description || null,
-        enabled: data.enabled,
-        requireAuth: data.requireAuth,
-        extractMode: templates.extractMode,
-        titleTemplate: templates.titleTemplate ?? null,
-        messageTemplate: templates.messageTemplate ?? null,
-        tagsTemplate: templates.tagsTemplate ?? null,
-        priorityTemplate: templates.priorityTemplate ?? null,
-        channels: {
-          create: data.channelIds.map((channelId) => ({
-            channelId,
-            filter: filters[channelId] ?? undefined,
-            enabled: enabledByChannel.get(channelId) ?? true,
-          })),
+    await prisma.$transaction([
+      prisma.webhookChannel.deleteMany({
+        where: { webhookId: existing.id, webhook: { organizationId: orgId } },
+      }),
+      prisma.webhook.update({
+        where: { id: existing.id },
+        data: {
+          name: input.name,
+          description: input.description || null,
+          enabled: input.enabled,
+          requireAuth: input.requireAuth,
+          extractMode: templates.extractMode,
+          titleTemplate: templates.titleTemplate ?? null,
+          messageTemplate: templates.messageTemplate ?? null,
+          tagsTemplate: templates.tagsTemplate ?? null,
+          priorityTemplate: templates.priorityTemplate ?? null,
+          channels: {
+            create: input.channelIds.map((channelId) => ({
+              channelId,
+              filter: filters[channelId] ?? undefined,
+              enabled: enabledByChannel.get(channelId) ?? true,
+            })),
+          },
         },
-      },
-    }),
-  ]);
+      }),
+    ]);
 
-  revalidatePath("/webhooks");
+    revalidatePath("/webhooks");
+  });
 }
 
-export async function deleteWebhook(id: string) {
-  const { session, orgId } = await requireAdminOrOwner();
+export async function deleteWebhook(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    const webhookId = idSchema.parse(id);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
+    const existing = await prisma.webhook.findFirst({
+      where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
+
+    // Soft-delete: tombstone the row so Messages/Deliveries retain history.
+    // The Webhook UPDATE trigger flushes the receiver cache (/n/:publicId -> 404).
+    // A GitHub connection is unlinked too, so the installation can be
+    // connected to this project again (one link per installation and project).
+    await prisma.$transaction([
+      prisma.githubInstallation.deleteMany({
+        where: { webhookId: existing.id, organizationId: orgId },
+      }),
+      prisma.webhook.update({
+        where: { id: existing.id },
+        data: { deletedAt: new Date(), enabled: false },
+      }),
+    ]);
+    void reportAdminAction(session.user.id, "webhook.delete", `webhook:${existing.id}`);
+    revalidatePath("/webhooks");
   });
-  if (!existing) throw new Error("Webhook not found");
-
-  // Soft-delete: tombstone the row so Messages/Deliveries retain history.
-  // The Webhook UPDATE trigger flushes the receiver cache (/n/:publicId -> 404).
-  // A GitHub connection is unlinked too, so the installation can be
-  // connected to this project again (one link per installation and project).
-  await prisma.$transaction([
-    prisma.githubInstallation.deleteMany({ where: { webhookId: id } }),
-    prisma.webhook.update({
-      where: { id },
-      data: { deletedAt: new Date(), enabled: false },
-    }),
-  ]);
-  void reportAdminAction(session.user.id, "webhook.delete", `webhook:${id}`);
-  revalidatePath("/webhooks");
 }
 
-export async function regenerateApiKey(id: string) {
-  const { session, orgId } = await requireAdminOrOwner();
+export async function regenerateApiKey(id: string): Promise<ActionResult<string>> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    const webhookId = idSchema.parse(id);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
+    const existing = await prisma.webhook.findFirst({
+      where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
+
+    const apiKey = generateApiKey();
+    await prisma.webhook.update({
+      where: { id: existing.id },
+      data: { apiKeyHash: hashApiKey(apiKey), apiKeyPrefix: apiKeyPrefix(apiKey) },
+    });
+
+    void reportAdminAction(session.user.id, "webhook.api_key.regenerate", `webhook:${existing.id}`);
+    revalidatePath("/webhooks");
+    // Plaintext returned once; only the hash is persisted.
+    return apiKey;
   });
-  if (!existing) throw new Error("Webhook not found");
-
-  const apiKey = generateApiKey();
-  await prisma.webhook.update({
-    where: { id },
-    data: { apiKeyHash: hashApiKey(apiKey), apiKeyPrefix: apiKeyPrefix(apiKey) },
-  });
-
-  void reportAdminAction(session.user.id, "webhook.api_key.regenerate", `webhook:${id}`);
-  revalidatePath("/webhooks");
-  // Plaintext returned once; only the hash is persisted.
-  return apiKey;
 }
 
-export async function updateWebhookRequireAuth(id: string, requireAuth: boolean) {
-  const { session, orgId } = await requireAdminOrOwner();
+export async function updateWebhookRequireAuth(
+  id: string,
+  requireAuth: boolean,
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    const webhookId = idSchema.parse(id);
+    const required = z.boolean().parse(requireAuth);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
+    const existing = await prisma.webhook.findFirst({
+      where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
+
+    await prisma.webhook.update({
+      where: { id: existing.id },
+      data: { requireAuth: required },
+    });
+
+    void reportAdminAction(
+      session.user.id,
+      required ? "webhook.require_auth.enable" : "webhook.require_auth.disable",
+      `webhook:${existing.id}`,
+      required ? "medium" : "high",
+    );
+    revalidatePath("/webhooks");
   });
-  if (!existing) throw new Error("Webhook not found");
-
-  await prisma.webhook.update({
-    where: { id },
-    data: { requireAuth },
-  });
-
-  void reportAdminAction(
-    session.user.id,
-    requireAuth ? "webhook.require_auth.enable" : "webhook.require_auth.disable",
-    `webhook:${id}`,
-    requireAuth ? "medium" : "high",
-  );
-  revalidatePath("/webhooks");
 }
 
 export async function updateWebhookChannels(
@@ -343,83 +378,103 @@ export async function updateWebhookChannels(
     channelIds: string[];
     channelFilters?: Record<string, FilterDefinition | null>;
   }
-) {
-  const { orgId } = await requireAdminOrOwner();
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const id = idSchema.parse(webhookId);
+    const input = channelLinksSchema.parse(data);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    const existing = await prisma.webhook.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
+
+    const filters = input.channelFilters ?? {};
+    await assertChannelsBelongToOrg(input.channelIds, orgId);
+
+    const enabledByChannel = await loadLinkEnabledMap(existing.id);
+
+    await prisma.$transaction([
+      prisma.webhookChannel.deleteMany({
+        where: { webhookId: existing.id, webhook: { organizationId: orgId } },
+      }),
+      ...input.channelIds.map((channelId) =>
+        prisma.webhookChannel.create({
+          data: {
+            webhookId: existing.id,
+            channelId,
+            filter: filters[channelId] ?? undefined,
+            enabled: enabledByChannel.get(channelId) ?? true,
+          },
+        })
+      ),
+    ]);
+
+    revalidatePath("/webhooks");
   });
-  if (!existing) throw new Error("Webhook not found");
-
-  const filters = validateFilters(data.channelFilters);
-  await assertChannelsBelongToOrg(data.channelIds, orgId);
-
-  const enabledByChannel = await loadLinkEnabledMap(webhookId);
-
-  await prisma.$transaction([
-    prisma.webhookChannel.deleteMany({ where: { webhookId } }),
-    ...data.channelIds.map((channelId) =>
-      prisma.webhookChannel.create({
-        data: {
-          webhookId,
-          channelId,
-          filter: filters[channelId] ?? undefined,
-          enabled: enabledByChannel.get(channelId) ?? true,
-        },
-      })
-    ),
-  ]);
-
-  revalidatePath("/webhooks");
 }
 
 export async function toggleWebhookChannel(
   webhookId: string,
   channelId: string,
   enabled: boolean
-) {
-  const { orgId } = await requireAdminOrOwner();
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const id = idSchema.parse(webhookId);
+    const linkChannelId = idSchema.parse(channelId);
+    const linkEnabled = z.boolean().parse(enabled);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    const existing = await prisma.webhook.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
+
+    await prisma.webhookChannel.update({
+      where: { webhookId_channelId: { webhookId: existing.id, channelId: linkChannelId } },
+      data: { enabled: linkEnabled },
+    });
+
+    revalidatePath("/webhooks");
   });
-  if (!existing) throw new Error("Webhook not found");
-
-  await prisma.webhookChannel.update({
-    where: { webhookId_channelId: { webhookId, channelId } },
-    data: { enabled },
-  });
-
-  revalidatePath("/webhooks");
 }
 
-export async function regeneratePublicId(id: string) {
-  const { session, orgId } = await requireAdminOrOwner();
+export async function regeneratePublicId(id: string): Promise<ActionResult<string>> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    const webhookId = idSchema.parse(id);
 
-  const existing = await prisma.webhook.findFirst({
-    where: { id, organizationId: orgId, deletedAt: null },
+    const existing = await prisma.webhook.findFirst({
+      where: { id: webhookId, organizationId: orgId, deletedAt: null },
+    });
+    if (!existing) throw new UserError("Webhook not found");
+
+    const webhook = await prisma.webhook.update({
+      where: { id: existing.id },
+      data: { publicId: generatePublicId() },
+    });
+
+    void reportAdminAction(session.user.id, "webhook.public_id.regenerate", `webhook:${existing.id}`);
+    revalidatePath("/webhooks");
+    return webhook.publicId;
   });
-  if (!existing) throw new Error("Webhook not found");
-
-  const webhook = await prisma.webhook.update({
-    where: { id },
-    data: { publicId: generatePublicId() },
-  });
-
-  void reportAdminAction(session.user.id, "webhook.public_id.regenerate", `webhook:${id}`);
-  revalidatePath("/webhooks");
-  return webhook.publicId;
 }
 
-export async function updateGithubEvents(webhookId: string, events: string[]) {
-  const { orgId } = await requireAdminOrOwner();
-  const parsed = z.array(z.enum(GITHUB_EVENT_IDS)).max(GITHUB_EVENT_IDS.length).parse(events);
+export async function updateGithubEvents(
+  webhookId: string,
+  events: string[],
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const id = idSchema.parse(webhookId);
+    const parsed = z.array(z.enum(GITHUB_EVENT_IDS)).max(GITHUB_EVENT_IDS.length).parse(events);
 
-  const { count } = await prisma.githubInstallation.updateMany({
-    where: { webhookId, organizationId: orgId },
-    data: { events: Array.from(new Set(parsed)) },
+    const { count } = await prisma.githubInstallation.updateMany({
+      where: { webhookId: id, organizationId: orgId },
+      data: { events: Array.from(new Set(parsed)) },
+    });
+    if (count === 0) throw new UserError("GitHub connection not found");
+
+    revalidatePath(`/webhooks/${id}`);
   });
-  if (count === 0) throw new Error("GitHub connection not found");
-
-  revalidatePath(`/webhooks/${webhookId}`);
 }

@@ -22,6 +22,10 @@ function createBoss(): PgBoss {
     globalForPgBoss.pgBoss.on("error", (err) => {
       logger.error({ err, component: "queue" }, "pg-boss error");
     });
+    // Message only: the slow-query warning's data carries the SQL and its values.
+    globalForPgBoss.pgBoss.on("warning", (warning) => {
+      logger.warn({ component: "queue" }, `pg-boss warning: ${warning.message}`);
+    });
   }
   return globalForPgBoss.pgBoss;
 }

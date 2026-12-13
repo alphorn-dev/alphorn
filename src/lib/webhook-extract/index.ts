@@ -1,3 +1,4 @@
+import { pickForwardHeaders } from "@/lib/forward-headers";
 import { resolveTemplate } from "./template";
 import { clampPriority, extractHeuristic } from "./heuristic";
 import { extractAuto } from "./auto";
@@ -31,29 +32,6 @@ const TITLE_MAX = 200;
 const MESSAGE_MAX = 4000;
 const JSON_FALLBACK_INDENT = 2;
 
-// Headers that may contain credentials, session state, or proxy internals.
-// Stripped before exposing request headers to user-authored templates so a
-// template like `{$headers.authorization}` cannot persist secrets into the
-// Messages table.
-const SENSITIVE_HEADER_PREFIXES = ["x-auth", "x-api"];
-const SENSITIVE_HEADER_EXACT = new Set([
-  "authorization",
-  "cookie",
-  "set-cookie",
-  "proxy-authorization",
-]);
-
-export function filterHeaders(headers: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    const lower = key.toLowerCase();
-    if (SENSITIVE_HEADER_EXACT.has(lower)) continue;
-    if (SENSITIVE_HEADER_PREFIXES.some((p) => lower.startsWith(p))) continue;
-    out[key] = value;
-  }
-  return out;
-}
-
 function buildContext(
   body: Record<string, unknown>,
   headers: Record<string, string>
@@ -62,22 +40,36 @@ function buildContext(
   // placeholders ([a-zA-Z0-9_.] only), but `body` fields are spread first so
   // a literal `$headers` key in the body would still be shadowed here. Using
   // a reserved key makes the collision intentional rather than accidental.
-  return { ...body, $headers: filterHeaders(headers) };
+  // Same picker as the Forward channel: no credentials, session or infra headers.
+  return { ...body, $headers: pickForwardHeaders(headers) };
 }
 
 function resolveOrEmpty(
   template: string | null,
-  context: Record<string, unknown>
+  context: Record<string, unknown>,
+  maxLength?: number
 ): string {
   if (!template) return "";
-  return resolveTemplate(template, context);
+  return resolveTemplate(template, context, maxLength);
 }
 
 function parseTags(value: string): string[] {
-  return value
-    .split(",")
-    .map((t) => t.trim())
-    .filter(Boolean);
+  return value.split(",");
+}
+
+// Same limits as test messages sent from the UI.
+export const MAX_TAGS = 20;
+export const MAX_TAG_LENGTH = 50;
+
+/** One normalizer for every tag source (payload, template, X-Tags): trimmed, non-empty, unique, capped. */
+export function normalizeTags(tags: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of tags) {
+    if (out.size === MAX_TAGS) break;
+    const tag = raw.trim().slice(0, MAX_TAG_LENGTH).trimEnd();
+    if (tag) out.add(tag);
+  }
+  return [...out];
 }
 
 function parsePriority(value: string): number | null {
@@ -95,14 +87,23 @@ const NO_TEMPLATES: WebhookTemplates = {
   priorityTemplate: null,
 };
 
+function stringifyBody(body: Record<string, unknown>): string {
+  // The receiver rejects bodies nested deeper than it can stringify; this
+  // guards other callers, where a RangeError would otherwise be a 500.
+  try {
+    return JSON.stringify(body, null, JSON_FALLBACK_INDENT);
+  } catch {
+    return "";
+  }
+}
+
 function finalize(result: ExtractResult, body: Record<string, unknown>): ExtractResult {
-  const message =
-    result.message || JSON.stringify(body, null, JSON_FALLBACK_INDENT);
+  const message = result.message || stringifyBody(body);
   return {
     title: result.title ? truncate(result.title, TITLE_MAX) : null,
     message: truncate(message, MESSAGE_MAX),
     priority: result.priority,
-    tags: result.tags,
+    tags: normalizeTags(result.tags),
   };
 }
 
@@ -117,7 +118,7 @@ export function extractFromPayload(input: ExtractInput): ExtractResult {
   const templates = mode === "template" ? input.templates : NO_TEMPLATES;
   const context = buildContext(body, headers);
 
-  const templatedTitle = resolveOrEmpty(templates.titleTemplate, context);
+  const templatedTitle = resolveOrEmpty(templates.titleTemplate, context, TITLE_MAX);
   const templatedMessage = resolveOrEmpty(templates.messageTemplate, context);
   const templatedTags = resolveOrEmpty(templates.tagsTemplate, context);
   const templatedPriority = resolveOrEmpty(templates.priorityTemplate, context);
@@ -151,7 +152,7 @@ export function extractFromText(
   const priorityHeader = headers.get("x-priority");
   const priority = priorityHeader ? clampPriority(parseInt(priorityHeader, 10)) : null;
   const tagsHeader = headers.get("x-tags");
-  const tags = tagsHeader ? parseTags(tagsHeader) : [];
+  const tags = tagsHeader ? normalizeTags(parseTags(tagsHeader)) : [];
 
   return {
     title: title ? truncate(title, TITLE_MAX) : null,

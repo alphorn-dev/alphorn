@@ -12,6 +12,7 @@ import { ArrowLeft, Search } from "lucide-react";
 import { ChannelIcon } from "@/components/channel-icons";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { WebhookHostHint, webhookConflict as isWebhookConflict } from "@/components/webhook-host-hint";
 
 const CATEGORIES: Record<string, string[]> = {
@@ -58,7 +59,7 @@ export default function NewChannelForm({ appUrl }: { appUrl: string }) {
 
     setSaving(true);
     try {
-      await createChannel({ name, type: selectedType, config });
+      unwrap(await createChannel({ name, type: selectedType, config }));
       toast.success("Channel created");
       router.push("/channels");
     } catch (err) {
@@ -72,7 +73,7 @@ export default function NewChannelForm({ appUrl }: { appUrl: string }) {
     if (!selectedType) return;
     setTesting(true);
     try {
-      await testChannelConfig({ type: selectedType, config });
+      unwrap(await testChannelConfig({ type: selectedType, config }));
       toast.success("Test message sent successfully");
     } catch (err) {
       showError(err, "Test failed");

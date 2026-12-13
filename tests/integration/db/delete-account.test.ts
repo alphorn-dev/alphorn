@@ -48,9 +48,10 @@ describe("deleteAccount", () => {
     await createOrg("Shared Project", [[owner, "owner"], [other, "member"]]);
     auth.userId = owner;
 
-    await expect(deleteAccount()).rejects.toThrow(
-      "Transfer ownership of Shared Project before deleting your account.",
-    );
+    expect(await deleteAccount()).toEqual({
+      ok: false,
+      error: "Transfer ownership of Shared Project before deleting your account.",
+    });
     expect(await prisma.user.findUnique({ where: { id: owner } })).not.toBeNull();
   });
 
@@ -61,7 +62,7 @@ describe("deleteAccount", () => {
     const shared = await createOrg("Co-owned", [[owner, "owner"], [coOwner, "owner"]]);
     auth.userId = owner;
 
-    expect(await deleteAccount()).toEqual({ ok: true });
+    expect(await deleteAccount()).toEqual({ ok: true, data: { ok: true } });
 
     expect(await prisma.user.findUnique({ where: { id: owner } })).toBeNull();
     expect(await prisma.organization.findUnique({ where: { id: solo } })).toBeNull();
@@ -96,11 +97,11 @@ describe("deleteAccount re-authentication", () => {
 
   it("needs the password of a password user", async () => {
     const id = await passwordUser();
-    expect(await deleteAccount("wrong-password")).toEqual({ ok: false, reason: "invalid_password" });
-    expect(await deleteAccount()).toEqual({ ok: false, reason: "invalid_password" });
+    expect(await deleteAccount("wrong-password")).toEqual({ ok: true, data: { ok: false, reason: "invalid_password" } });
+    expect(await deleteAccount()).toEqual({ ok: true, data: { ok: false, reason: "invalid_password" } });
     expect(await prisma.user.findUnique({ where: { id } })).not.toBeNull();
 
-    expect(await deleteAccount(PASSWORD)).toEqual({ ok: true });
+    expect(await deleteAccount(PASSWORD)).toEqual({ ok: true, data: { ok: true } });
     expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
   });
 
@@ -108,20 +109,20 @@ describe("deleteAccount re-authentication", () => {
     const id = await passwordUser();
     await addTotp(id);
 
-    expect(await deleteAccount(PASSWORD)).toEqual({ ok: false, reason: "second_factor_required" });
+    expect(await deleteAccount(PASSWORD)).toEqual({ ok: true, data: { ok: false, reason: "second_factor_required" } });
     auth.secondFactorAt = new Date(Date.now() - 10 * 60_000);
-    expect(await deleteAccount(PASSWORD)).toEqual({ ok: false, reason: "second_factor_required" });
+    expect(await deleteAccount(PASSWORD)).toEqual({ ok: true, data: { ok: false, reason: "second_factor_required" } });
     expect(await prisma.user.findUnique({ where: { id } })).not.toBeNull();
 
     auth.secondFactorAt = new Date();
-    expect(await deleteAccount(PASSWORD)).toEqual({ ok: true });
+    expect(await deleteAccount(PASSWORD)).toEqual({ ok: true, data: { ok: true } });
     expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
   });
 
   it("needs nothing extra for an SSO-only user without a second factor", async () => {
     const id = await createUser();
     auth.userId = id;
-    expect(await deleteAccount()).toEqual({ ok: true });
+    expect(await deleteAccount()).toEqual({ ok: true, data: { ok: true } });
     expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
   });
 });

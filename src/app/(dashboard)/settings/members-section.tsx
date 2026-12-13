@@ -47,6 +47,7 @@ import {
 import { UserPlus, X, Link2, Trash2, Crown } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 
 interface Member {
   id: string;
@@ -112,7 +113,7 @@ export function MembersSection({
     e.preventDefault();
     setInviting(true);
     try {
-      await inviteMember(email, role);
+      unwrap(await inviteMember(email, role));
       toast.success(`Invitation sent to ${email}`);
       setEmail("");
       await loadData();
@@ -125,7 +126,7 @@ export function MembersSection({
 
   async function handleRoleChange(memberId: string, newRole: string) {
     try {
-      await updateMemberRole(memberId, newRole);
+      unwrap(await updateMemberRole(memberId, newRole));
       toast.success("Role updated");
       await loadData();
     } catch (err) {
@@ -135,7 +136,7 @@ export function MembersSection({
 
   async function handleTransferOwnership(memberId: string) {
     try {
-      await transferOwnership(memberId);
+      unwrap(await transferOwnership(memberId));
       toast.success("Ownership transferred");
       await loadData();
     } catch (err) {
@@ -145,7 +146,7 @@ export function MembersSection({
 
   async function handleRemove(memberId: string) {
     try {
-      await removeMember(memberId);
+      unwrap(await removeMember(memberId));
       toast.success("Member removed");
       await loadData();
     } catch (err) {
@@ -155,7 +156,7 @@ export function MembersSection({
 
   async function handleCancelInvite(invitationId: string) {
     try {
-      await cancelInvitation(invitationId);
+      unwrap(await cancelInvitation(invitationId));
       toast.success("Invitation cancelled");
       await loadData();
     } catch (err) {
@@ -166,7 +167,7 @@ export function MembersSection({
   async function handleCreateLink() {
     setGeneratingLink(true);
     try {
-      const link = await createInviteLink(linkRole);
+      const link = unwrap(await createInviteLink(linkRole));
       await navigator.clipboard.writeText(link);
       toast.success("Invite link created and copied to clipboard");
       await loadData();
@@ -179,7 +180,7 @@ export function MembersSection({
 
   async function handleRevokeLink(id: string) {
     try {
-      await revokeInviteLink(id);
+      unwrap(await revokeInviteLink(id));
       toast.success("Invite link revoked");
       await loadData();
     } catch (err) {

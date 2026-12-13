@@ -119,3 +119,31 @@ describe("FilterDefinition regex validation", () => {
     expect(FilterDefinition.safeParse(withRegex("foo(?=bar)")).success).toBe(false);
   });
 });
+
+describe("FilterDefinition bounds", () => {
+  const parse = (condition: unknown) =>
+    FilterDefinition.safeParse({ groups: [{ conditions: [condition] }] }).success;
+
+  it("accepts priorities 1-5 and rejects values outside the receiver's range", () => {
+    expect(parse({ field: "priority", operator: "equals", value: 1 })).toBe(true);
+    expect(parse({ field: "priority", operator: "between", value: [2, 5] })).toBe(true);
+    expect(parse({ field: "priority", operator: "equals", value: 0 })).toBe(false);
+    expect(parse({ field: "priority", operator: "less_than", value: 6 })).toBe(false);
+    expect(parse({ field: "priority", operator: "equals", value: 2.5 })).toBe(false);
+    expect(parse({ field: "priority", operator: "between", value: [1, 1e9] })).toBe(false);
+  });
+
+  it("bounds tags to 20 tags of 50 characters", () => {
+    const tags = (n: number, len = 5) => Array.from({ length: n }, (_, i) => `${i}`.padEnd(len, "x"));
+    expect(parse({ field: "tags", operator: "has_any_of", value: tags(20, 50) })).toBe(true);
+    expect(parse({ field: "tags", operator: "has_any_of", value: tags(21) })).toBe(false);
+    expect(parse({ field: "tags", operator: "has_any_of", value: ["x".repeat(51)] })).toBe(false);
+  });
+
+  it("bounds the payload path", () => {
+    const condition = { field: "payload", operator: "equals", value: "v" };
+    expect(parse({ ...condition, path: "data.type" })).toBe(true);
+    expect(parse({ ...condition, path: "a".repeat(201) })).toBe(false);
+  });
+});
+

@@ -23,6 +23,9 @@ export async function register() {
     const { logger } = await import("./lib/logger");
     const shutdown = (code: number) => async () => {
       await stopQueue().catch((err) => logger.error({ err }, "Worker shutdown failed"));
+      // Send queued Sentry events (including the error above) before exiting.
+      const Sentry = await import("@sentry/nextjs");
+      await Sentry.flush(2000).catch(() => {});
       process.exit(code);
     };
     process.once("SIGTERM", shutdown(143));

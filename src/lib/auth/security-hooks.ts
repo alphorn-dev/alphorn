@@ -205,10 +205,19 @@ const SESSION_COOKIES = ["better-auth.session_token", "better-auth.session_data"
   (n) => [n, `__Secure-${n}`],
 );
 
-/** A blocked account, or "Require new sign-in" in Pulseward: end every session of the user. */
-export async function signOutUser(request: NextRequest, user: { userId?: string }): Promise<Response> {
+/**
+ * A blocked account, or "Require new sign-in" in Pulseward: end this session and the user's older
+ * ones. Newer sessions may be the sign-in "Require new sign-in" asked for; under a block each is
+ * ended on its own next request (and assertSignInAllowed refuses new ones).
+ */
+export async function signOutUser(
+  request: NextRequest,
+  user: { userId?: string; sessionCreatedAt?: Date | string | number | null },
+): Promise<Response> {
   if (user.userId) {
-    await prisma.session.deleteMany({ where: { userId: user.userId } });
+    await prisma.session.deleteMany({
+      where: { userId: user.userId, ...(user.sessionCreatedAt != null && { createdAt: { lte: new Date(user.sessionCreatedAt) } }) },
+    });
     void security.sessionRevoked({ ...requestInfo(request, security.clientIp, security.country), userId: user.userId, reason: "pulseward" });
   }
   const api = request.nextUrl.pathname.startsWith("/api/");

@@ -2,6 +2,7 @@ import { createHmac } from "crypto";
 import { nanoid } from "nanoid";
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
+import { signOrganizationId } from "@/lib/billing/checkout-signature";
 
 // Real signature verification and event parsing: the events are signed here
 // exactly like Paddle signs them. Env must be set before the route (and
@@ -14,6 +15,7 @@ process.env.PADDLE_PRICE_ID_PRO = PRO_PRICE;
 process.env.PADDLE_PRICE_ID_BUSINESS = "pri_test_business";
 process.env.PADDLE_PRICE_ID_MESSAGE_PACK = "pri_test_pack";
 process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN = "test_client_token";
+process.env.BETTER_AUTH_SECRET ??= "test-secret-for-paddle-webhook";
 
 let orgId: string;
 
@@ -25,7 +27,14 @@ beforeEach(async () => {
 
 function subscriptionEvent(
   eventType: string,
-  opts: { id?: string; priceId?: string; status?: string; updatedAt?: string; customData?: object | null } = {},
+  opts: {
+    id?: string;
+    priceId?: string;
+    status?: string;
+    updatedAt?: string;
+    customerId?: string;
+    customData?: object | null;
+  } = {},
 ) {
   const now = new Date().toISOString();
   return {
@@ -36,7 +45,7 @@ function subscriptionEvent(
     data: {
       id: opts.id ?? "sub_test",
       status: opts.status ?? "active",
-      customer_id: "ctm_test",
+      customer_id: opts.customerId ?? "ctm_test",
       address_id: "add_test",
       currency_code: "EUR",
       created_at: now,
@@ -62,7 +71,48 @@ function subscriptionEvent(
           },
         },
       ],
-      custom_data: opts.customData === undefined ? { organizationId: orgId } : opts.customData,
+      custom_data: opts.customData === undefined ? signedCustomData(orgId) : opts.customData,
+    },
+  };
+}
+
+// customData as the billing page hands it to Paddle checkout.
+function signedCustomData(organizationId: string) {
+  return { organizationId, organizationSignature: signOrganizationId(organizationId) };
+}
+
+function packTransactionEvent(opts: { customerId: string; customData: object | null }) {
+  const now = new Date().toISOString();
+  return {
+    event_id: `evt_${nanoid(10)}`,
+    notification_id: `ntf_${nanoid(10)}`,
+    event_type: "transaction.completed",
+    occurred_at: now,
+    data: {
+      id: `txn_${nanoid(10)}`,
+      status: "completed",
+      customer_id: opts.customerId,
+      currency_code: "EUR",
+      origin: "web",
+      collection_mode: "automatic",
+      items: [
+        {
+          quantity: 1,
+          price: {
+            id: "pri_test_pack",
+            product_id: "pro_pack",
+            description: "Message pack",
+            tax_mode: "account_setting",
+            unit_price: { amount: "500", currency_code: "EUR" },
+            quantity: { minimum: 1, maximum: 10 },
+            status: "active",
+          },
+        },
+      ],
+      payments: [],
+      custom_data: opts.customData,
+      created_at: now,
+      updated_at: now,
     },
   };
 }
@@ -183,5 +233,61 @@ describe("Paddle webhook", () => {
     const sub = await subscription();
     expect(sub.paddleSubscriptionId).toBe("sub_second");
     expect(sub.plan).toBe("business");
+  });
+
+  it("accepts a signed first bind to an unbound org", async () => {
+    expect((await deliver(subscriptionEvent("subscription.created"))).status).toBe(200);
+    const sub = await subscription();
+    expect(sub.paddleCustomerId).toBe("ctm_test");
+    expect(sub.plan).toBe("pro");
+  });
+
+  it("refuses an unsigned first bind to an unbound org", async () => {
+    const event = subscriptionEvent("subscription.created", { customData: { organizationId: orgId } });
+    expect((await deliver(event)).status).toBe(200);
+    const sub = await subscription();
+    expect(sub.paddleCustomerId).toBeNull();
+    expect(sub.plan).toBe("free");
+    expect((await prisma.paddleEvent.findUniqueOrThrow({ where: { id: event.event_id } })).error).toMatch(/unverified/);
+  });
+
+  it("refuses a forged org id carrying a signature for another org", async () => {
+    const attackerOrg = `org_${nanoid(10)}`;
+    const forged = { organizationId: orgId, organizationSignature: signOrganizationId(attackerOrg) };
+    expect((await deliver(subscriptionEvent("subscription.created", { customData: forged }))).status).toBe(200);
+    expect((await subscription()).paddleCustomerId).toBeNull();
+  });
+
+  it("accepts an unsigned event for an org already bound to the event's customer", async () => {
+    await prisma.subscription.update({
+      where: { organizationId: orgId },
+      data: { paddleCustomerId: "ctm_test" },
+    });
+    const event = subscriptionEvent("subscription.created", { customData: { organizationId: orgId } });
+    expect((await deliver(event)).status).toBe(200);
+    expect((await subscription()).plan).toBe("pro");
+  });
+
+  it("credits message packs only to a verified or bound org", async () => {
+    await deliver(subscriptionEvent("subscription.created"));
+    const packs = async () => (await subscription()).purchasedPacks;
+
+    // Forged org id from a different customer, no signature: refused.
+    await deliver(packTransactionEvent({ customerId: "ctm_other", customData: { organizationId: orgId } }));
+    expect(await packs()).toBe(0);
+
+    // Signature for another org: refused.
+    await deliver(
+      packTransactionEvent({
+        customerId: "ctm_other",
+        customData: { organizationId: orgId, organizationSignature: signOrganizationId("org_other") },
+      }),
+    );
+    expect(await packs()).toBe(0);
+
+    // Unsigned but bound to this customer, then signed: both credited.
+    await deliver(packTransactionEvent({ customerId: "ctm_test", customData: { organizationId: orgId } }));
+    await deliver(packTransactionEvent({ customerId: "ctm_other", customData: signedCustomData(orgId) }));
+    expect(await packs()).toBe(2);
   });
 });

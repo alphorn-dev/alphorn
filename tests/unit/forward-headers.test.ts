@@ -36,4 +36,36 @@ describe("pickForwardHeaders", () => {
       "user-agent": "GitHub-Hookshot/abc123",
     });
   });
+
+  it("drops proxy-injected, session, identity and client-IP headers", () => {
+    const dropped = [
+      "x-pathname",
+      "x-nonce",
+      "content-security-policy",
+      "x-jwt-assertion",
+      "x-session-id",
+      "session",
+      "jenkins-crumb",
+      "x-passphrase",
+      "x-sig",
+      "x-ms-client-principal",
+      "x-ms-client-principal-id",
+      "x-client-ip",
+      "fly-client-ip",
+      "x-envoy-external-address",
+      "x-http-method-override",
+      "x-original-url",
+      "token",
+      "x-auth-user",
+      "x-api-version",
+      "set-cookie",
+      "proxy-authorization",
+    ];
+    const headers = Object.fromEntries(dropped.map((h) => [h, "v"]));
+    expect(pickForwardHeaders({ ...headers, "x-gitlab-event": "Push Hook", "x-design-id": "1" })).toEqual({
+      "x-gitlab-event": "Push Hook",
+      "x-design-id": "1",
+    });
+  });
 });
+

@@ -70,8 +70,13 @@ export function PasskeySection({
 
   async function confirmAndRun(c: Action & { password: string }) {
     setBusy(true);
-    const res = await confirmPasswordForPasskey(c.password);
+    const result = await confirmPasswordForPasskey(c.password);
     setBusy(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    const res = result.data;
     if (!res.ok) {
       toast.error(
         res.reason === "rate_limited"

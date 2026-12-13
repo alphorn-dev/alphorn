@@ -65,6 +65,7 @@ const OAUTH_ERRORS: Record<string, string> = {
   SIGN_IN_BLOCKED: "Sign-in is not allowed for this account. Contact your administrator.",
   SIGNUP_DISABLED: "Sign-ups are disabled. Ask an administrator for an invitation.",
   signup_disabled: "Sign-ups are disabled. Ask an administrator for an invitation.",
+  email_not_verified: "Your Microsoft account's email address is not verified. Verify it, or sign in another way.",
 };
 
 export function SignInForm({

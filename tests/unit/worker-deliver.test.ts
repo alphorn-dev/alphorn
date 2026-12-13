@@ -93,14 +93,33 @@ describe("handleDelivery", () => {
     mocks.queueInsert.mockReset().mockResolvedValue(undefined);
   });
 
-  it("throws when the delivery record does not exist", async () => {
+  it("drops the job without throwing when the delivery was deleted after the claim", async () => {
     mocks.findDelivery.mockResolvedValue(null);
 
     const { handleDelivery } = await import("@/worker/deliver");
 
-    await expect(handleDelivery({ deliveryId: "missing" })).rejects.toThrow(
-      "Delivery missing not found"
-    );
+    await expect(handleDelivery({ deliveryId: "missing" })).resolves.toBeUndefined();
+    expect(mocks.updateDelivery).not.toHaveBeenCalled();
+  });
+
+  it("drops the job without throwing when the delivery row no longer exists", async () => {
+    mocks.updateManyDelivery.mockResolvedValue({ count: 0 });
+    mocks.findDelivery.mockResolvedValue(null);
+
+    const { handleDelivery } = await import("@/worker/deliver");
+
+    await expect(handleDelivery({ deliveryId: "missing" })).resolves.toBeUndefined();
+  });
+
+  it("rethrows a database error from the rate-limit check unchanged", async () => {
+    mocks.findDelivery.mockResolvedValue(makeDelivery()); // slack is rate-limited
+    const dbError = new Error("connection terminated");
+    mocks.enforceRateLimit.mockRejectedValue(dbError);
+
+    const { handleDelivery } = await import("@/worker/deliver");
+
+    await expect(handleDelivery({ deliveryId: "del_1" })).rejects.toBe(dbError);
+    expect(mocks.queueInsert).not.toHaveBeenCalled();
   });
 
   it("drops the delivery without sending or alerting when the channel was disabled", async () => {
@@ -316,8 +335,10 @@ describe("handleDelivery", () => {
     const { handleDelivery } = await import("@/worker/deliver");
 
     await expect(handleDelivery({ deliveryId: "del_1" })).rejects.toThrow(
-      "temporary failure"
+      /^Delivery failed: Error$/ // the provider message only lands in lastError
     );
+    const { DeliveryRetryError } = await import("@/worker/deliver");
+    await expect(handleDelivery({ deliveryId: "del_1" })).rejects.toBeInstanceOf(DeliveryRetryError);
     expect(mocks.notifyFailure).not.toHaveBeenCalled();
     expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
       where: { id: "del_1" },
@@ -419,7 +440,7 @@ describe("handleDelivery", () => {
 
     const { handleDelivery } = await import("@/worker/deliver");
 
-    await expect(handleDelivery({ deliveryId: "del_1" })).rejects.toBe("bad");
+    await expect(handleDelivery({ deliveryId: "del_1" })).rejects.toThrow(/^Delivery failed: /);
     expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
       where: { id: "del_1" },
       data: {
@@ -427,5 +448,28 @@ describe("handleDelivery", () => {
         lastError: "Unknown error",
       },
     });
+  });
+
+  it("logs the stack of internal failures but never the provider error of external ones", async () => {
+    const logger = mocks.loggerChild();
+    const bug = new TypeError("cannot read properties of undefined");
+    const send = vi.fn().mockRejectedValueOnce(bug);
+    mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 4 }));
+    mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 5 });
+    vi.mocked(logger.error).mockClear();
+    vi.mocked(logger.info).mockClear();
+
+    const { handleDelivery } = await import("@/worker/deliver");
+    await handleDelivery({ deliveryId: "del_1" });
+    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: bug }), "Delivery permanently failed");
+
+    const external = Object.assign(new Error("Slack error 500: secret body"), { status: 500 });
+    send.mockRejectedValueOnce(external);
+    await handleDelivery({ deliveryId: "del_1" });
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.not.objectContaining({ err: expect.anything() }),
+      "Delivery permanently failed",
+    );
   });
 });

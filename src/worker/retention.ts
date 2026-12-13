@@ -69,6 +69,7 @@ export function startRetentionSweep() {
         const retentionDays = org.subscription
           ? limitsForSubscription(org.subscription).retentionDays
           : getPlanLimits("free").retentionDays;
+        if (retentionDays === null) continue; // unlimited retention
         const orgIds = orgIdsByRetentionDays.get(retentionDays);
         if (orgIds) {
           orgIds.push(org.id);

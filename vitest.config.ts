@@ -34,6 +34,8 @@ export default defineConfig({
           name: "integration-db",
           include: ["tests/integration/db/*.test.ts"],
           environment: "node",
+          // Checks DATABASE_URL, the connection and the migrations once, before any file runs.
+          globalSetup: ["tests/integration/db/global-setup.ts"],
           setupFiles: ["tests/integration/db/setup.ts"],
           // DB truncation and pg-boss mutate shared state; keep these serial.
           fileParallelism: false,

@@ -255,4 +255,43 @@ describe("webhook-cache", () => {
       }),
     );
   });
+
+  it("retries a failed LISTEN setup after 60 s instead of giving up for good", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-08T12:00:00Z"));
+    mocks.findUnique.mockResolvedValue(null);
+    mocks.pgConnect.mockRejectedValueOnce(new Error("database restarting"));
+    const { getCachedWebhook } = await import("@/lib/webhook-cache");
+    mocks.pgEnd.mockClear(); // beforeEach closed the previous test's client
+
+    await getCachedWebhook("a");
+    await vi.advanceTimersByTimeAsync(0); // let the failed attempt settle
+    expect(mocks.pgConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.pgEnd).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date("2026-04-08T12:00:59Z"));
+    await getCachedWebhook("b");
+    expect(mocks.pgConnect).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date("2026-04-08T12:01:01Z"));
+    await getCachedWebhook("c");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pgConnect).toHaveBeenCalledTimes(2);
+    expect(mocks.pgQuery).toHaveBeenCalledWith("LISTEN alphorn_cache_invalidate");
+  });
+
+  it("closes an errored LISTEN client and reconnects on the next cache miss", async () => {
+    mocks.findUnique.mockResolvedValue(null);
+    const { getCachedWebhook } = await import("@/lib/webhook-cache");
+    mocks.pgEnd.mockClear(); // beforeEach closed the previous test's client
+
+    await getCachedWebhook("a");
+    await new Promise((r) => setTimeout(r, 0));
+    const onError = mocks.pgOn.mock.calls.find(([event]) => event === "error")![1];
+    onError(new Error("connection reset"));
+    expect(mocks.pgEnd).toHaveBeenCalledTimes(1);
+
+    await getCachedWebhook("b");
+    expect(mocks.pgConnect).toHaveBeenCalledTimes(2);
+  });
 });

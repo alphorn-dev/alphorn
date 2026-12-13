@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createWebhook } from "../actions";
+import { unwrap } from "@/lib/action-result";
 import { ChannelSelector } from "@/components/channel-selector";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,7 +65,7 @@ export default function NewWebhookForm({
 
     setSaving(true);
     try {
-      const { id, apiKey, publicId } = await createWebhook({
+      const { id, apiKey, publicId } = unwrap(await createWebhook({
         name,
         description: description || undefined,
         requireAuth,
@@ -77,7 +78,7 @@ export default function NewWebhookForm({
         messageTemplate: templates.messageTemplate || null,
         tagsTemplate: templates.tagsTemplate || null,
         priorityTemplate: templates.priorityTemplate || null,
-      });
+      }));
       toast.success("Webhook created");
       // The plaintext key is returned once and never stored - reveal it here
       // before moving on. If auth is off, there is no key to show.

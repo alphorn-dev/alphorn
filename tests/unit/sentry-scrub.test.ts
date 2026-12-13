@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scrubBreadcrumb, scrubEvent, scrubOtelSpan, scrubPath, scrubSpan } from "@/lib/sentry-scrub";
+import { scrubBreadcrumb, scrubEvent, scrubOtelSpan, scrubPath, scrubSpan, sentryScrubOptions } from "@/lib/sentry-scrub";
 
 const TOKEN_URL = "https://api.telegram.org/bot123:SECRET/sendMessage?x=1";
 
@@ -39,6 +39,33 @@ describe("sentry scrub", () => {
     const span = scrubSpan({ name: `POST ${TOKEN_URL}`, attributes: { "url.full": TOKEN_URL } });
     expect(JSON.stringify(span)).not.toContain("SECRET");
     expect(span.attributes["url.full"]).toBe("https://api.telegram.org");
+  });
+
+  it("drops headers, bodies and client addresses from spans", () => {
+    const span = scrubSpan({
+      name: "POST /api/auth/sign-in/email",
+      attributes: {
+        "sentry.op": "http.server",
+        "http.request.body.data": '{"password":"SECRET"}',
+        "http.response.body.data": "SECRET",
+        "http.request.header.cookie": "session=SECRET",
+        "http.request.header.authorization": "Bearer SECRET",
+        "http.response.header.set_cookie": "SECRET",
+        "user.ip_address": "203.0.113.7",
+        "client.address": "203.0.113.7",
+        "network.peer.address": "203.0.113.7",
+        "http.request.method": "POST",
+      },
+    });
+    expect(JSON.stringify(span)).not.toMatch(/SECRET|203\.0\.113\.7/);
+    expect(span.attributes["http.request.method"]).toBe("POST");
+  });
+
+  it("switches off default data collection and trace propagation", () => {
+    const dc = sentryScrubOptions.dataCollection;
+    expect(dc).toMatchObject({ userInfo: false, cookies: false, httpBodies: [], urlQueryParams: false, stackFrameVariables: false });
+    expect(dc.httpHeaders).toEqual({ request: false, response: false });
+    expect(sentryScrubOptions.tracePropagationTargets).toEqual([]);
   });
 
   it("keeps inbound server spans", () => {
@@ -125,5 +152,17 @@ describe("secret paths", () => {
     });
     expect(JSON.stringify(event)).not.toContain("SECRET");
     expect(event.request?.url).toBe("https://app.example.com/api/auth/reset-password/[Filtered]");
+  });
+
+  it("drops the client IP but keeps the user id", () => {
+    const event = scrubEvent({ user: { id: "user_1", ip_address: "203.0.113.7" } });
+    expect(event.user).toEqual({ id: "user_1" });
+  });
+
+  it("scrubs the nextjs request_path context set by onRequestError", () => {
+    const invite = scrubEvent({ contexts: { nextjs: { request_path: "/invite/SECRET", router_kind: "App Router" } } });
+    expect(invite.contexts.nextjs).toEqual({ request_path: "/invite/[Filtered]", router_kind: "App Router" });
+    const oauth = scrubEvent({ contexts: { nextjs: { request_path: "/api/auth/callback/github?code=SECRET&state=SECRET" } } });
+    expect(oauth.contexts.nextjs.request_path).toBe("/api/auth/callback/github");
   });
 });

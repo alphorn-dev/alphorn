@@ -2,6 +2,7 @@
 main_domain = "${domain}"
 auth_secret = "${base64:32}"
 db_password = "${password:32}"
+encryption_key = "${base64:32}"
 
 [config]
 [[config.domains]]
@@ -14,3 +15,4 @@ host = "${main_domain}"
 BETTER_AUTH_URL = "http://${main_domain}"
 BETTER_AUTH_SECRET = "${auth_secret}"
 POSTGRES_PASSWORD = "${db_password}"
+ENCRYPTION_KEY = "${encryption_key}"

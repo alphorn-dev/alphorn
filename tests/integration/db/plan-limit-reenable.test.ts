@@ -19,6 +19,8 @@ vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
 import { updateChannel } from "@/app/(dashboard)/channels/actions";
 import { updateWebhook } from "@/app/(dashboard)/webhooks/actions";
+import { withinChannelLimit } from "@/lib/webhook-limit";
+import { UserError } from "@/lib/action-result";
 
 async function createChannel(enabled: boolean) {
   return prisma.channel.create({
@@ -58,9 +60,9 @@ describe("re-enabling respects plan limits", () => {
     for (let i = 0; i < 3; i++) await createChannel(true);
     const disabled = await createChannel(false);
 
-    await expect(
-      updateChannel(disabled.id, { name: "c", config: {}, enabled: true }),
-    ).rejects.toThrow(/Channel limit reached/);
+    expect(
+      await updateChannel(disabled.id, { name: "c", config: {}, enabled: true }),
+    ).toEqual({ ok: false, error: expect.stringMatching(/Channel limit reached/) });
 
     // Below the limit (one enabled channel disabled) it goes through.
     const [first] = await prisma.channel.findMany({ where: { organizationId: auth.orgId, enabled: true } });
@@ -73,8 +75,36 @@ describe("re-enabling respects plan limits", () => {
     for (let i = 0; i < 3; i++) await createWebhook(true);
     const disabled = await createWebhook(false);
 
-    await expect(
-      updateWebhook(disabled.id, { name: "w", enabled: true, requireAuth: true, extractMode: "auto", channelIds: [] }),
-    ).rejects.toThrow(/Webhook limit reached/);
+    expect(
+      await updateWebhook(disabled.id, { name: "w", enabled: true, requireAuth: true, extractMode: "auto", channelIds: [] }),
+    ).toEqual({ ok: false, error: expect.stringMatching(/Webhook limit reached/) });
+  });
+});
+
+describe("creating respects plan limits under parallel requests", () => {
+  it("lets exactly the limit through when creates race", async () => {
+    const create = () =>
+      withinChannelLimit(auth.orgId, (tx) =>
+        tx.channel.create({
+          data: {
+            id: `ch_${nanoid(10)}`,
+            name: "c",
+            type: TEST_CHANNEL_TYPE,
+            config: {},
+            publicId: nanoid(12),
+            organizationId: auth.orgId,
+          },
+        }),
+      );
+    // First one alone, so the project's subscription row exists before the race.
+    await create();
+
+    const results = await Promise.allSettled(Array.from({ length: 6 }, create));
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    for (const r of results) {
+      if (r.status === "rejected") expect(r.reason).toBeInstanceOf(UserError);
+    }
+    expect(await prisma.channel.count({ where: { organizationId: auth.orgId } })).toBe(3);
   });
 });

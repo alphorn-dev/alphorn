@@ -4,6 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { ExternalLink } from "lucide-react";
 import { updateGithubEvents } from "../actions";
+import { unwrap } from "@/lib/action-result";
 import { GITHUB_EVENTS } from "@/lib/github/events";
 import { showError } from "@/lib/toast-error";
 import { Badge } from "@/components/ui/badge";
@@ -53,7 +54,7 @@ export function WebhookGithub({
   async function save() {
     setSaving(true);
     try {
-      await updateGithubEvents(webhookId, [...events]);
+      unwrap(await updateGithubEvents(webhookId, [...events]));
       setSaved(new Set(events));
       toast.success("GitHub events updated");
     } catch (err) {

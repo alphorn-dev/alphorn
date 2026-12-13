@@ -43,7 +43,12 @@ export function ChangeEmailDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const result = await requestEmailChange(currentPassword, newEmail);
+      const res = await requestEmailChange(currentPassword, newEmail);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      const result = res.data;
       if (result.ok) {
         toast.success(
           `Verification email sent to ${newEmail}. Click the link to complete the change.`,

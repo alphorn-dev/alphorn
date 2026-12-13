@@ -9,6 +9,7 @@ vi.mock("@/lib/auth/server", () => ({
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
 import { createWebhook } from "@/app/(dashboard)/webhooks/actions";
+import { unwrap } from "@/lib/action-result";
 import { createChannel } from "@/app/(dashboard)/channels/actions";
 
 async function org() {
@@ -19,11 +20,11 @@ async function org() {
 describe("server action input validation", () => {
   it("rejects over-long webhook and channel names", async () => {
     await org();
-    await expect(createWebhook({ name: "x".repeat(101), channelIds: [] })).rejects.toThrow();
-    await expect(createWebhook({ name: "  ", channelIds: [] })).rejects.toThrow();
-    await expect(
-      createChannel({ name: "x".repeat(101), type: "ntfy", config: { url: "https://ntfy.sh", topic: "t" } }),
-    ).rejects.toThrow();
+    expect((await createWebhook({ name: "x".repeat(101), channelIds: [] })).ok).toBe(false);
+    expect((await createWebhook({ name: "  ", channelIds: [] })).ok).toBe(false);
+    expect(
+      (await createChannel({ name: "x".repeat(101), type: "ntfy", config: { url: "https://ntfy.sh", topic: "t" } })).ok,
+    ).toBe(false);
     expect(await prisma.webhook.count({ where: { organizationId: auth.orgId } })).toBe(0);
   });
 
@@ -37,11 +38,11 @@ describe("server action input validation", () => {
       groups: [{ conditions: [{ field: "tags", operator: "has_any_of", value: ["deploy"], junk: "x".repeat(1000) }] }],
       extra: { nested: true },
     };
-    const { id } = await createWebhook({
+    const { id } = unwrap(await createWebhook({
       name: "  Deploys  ",
       channelIds: [channelId],
       channelFilters: { [channelId]: filter as never },
-    });
+    }));
 
     const webhook = await prisma.webhook.findUniqueOrThrow({ where: { id }, include: { channels: true } });
     expect(webhook.name).toBe("Deploys");

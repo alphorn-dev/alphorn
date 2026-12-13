@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { formatDate } from "@/lib/format-date";
 import {
   Card,
@@ -63,7 +64,7 @@ interface BillingData {
     messages: number | null;
     webhooks: number | null;
     channels: number | null;
-    retentionDays: number;
+    retentionDays: number | null; // null = unlimited
   };
   usage: {
     messages: number;
@@ -164,7 +165,7 @@ export function BillingClient({ data }: { data: BillingData }) {
   async function handleUpgrade(plan: PlanId) {
     setLoading(plan);
     try {
-      const checkout = await startPlanChange(plan);
+      const checkout = unwrap(await startPlanChange(plan));
       if (checkout.kind === "changed") {
         toast.success("Plan updated. It may take a few seconds to show here.");
         router.refresh();
@@ -179,7 +180,10 @@ export function BillingClient({ data }: { data: BillingData }) {
         customer: checkout.customerId
           ? { id: checkout.customerId }
           : { email: checkout.email },
-        customData: { organizationId: checkout.organizationId },
+        customData: {
+          organizationId: checkout.organizationId,
+          organizationSignature: checkout.organizationSignature,
+        },
       });
     } catch (error) {
       showError(error, "Failed to start checkout");
@@ -198,7 +202,7 @@ export function BillingClient({ data }: { data: BillingData }) {
     }
     setLoading("cancel");
     try {
-      await cancelSubscription();
+      unwrap(await cancelSubscription());
       toast.success("Subscription cancelled. Active until end of period.");
       router.refresh();
     } catch (error) {
@@ -211,7 +215,7 @@ export function BillingClient({ data }: { data: BillingData }) {
   async function handleManageBilling() {
     setLoading("portal");
     try {
-      const url = await getCustomerPortalUrl();
+      const url = unwrap(await getCustomerPortalUrl());
       window.open(url, "_blank", "noopener,noreferrer");
     } catch (error) {
       showError(error, "Failed to open portal");
@@ -223,7 +227,7 @@ export function BillingClient({ data }: { data: BillingData }) {
   async function handleBuyPack() {
     setLoading("pack");
     try {
-      const checkout = await getMessagePackCheckoutData();
+      const checkout = unwrap(await getMessagePackCheckoutData());
       if (!window.Paddle) {
         toast.error("Payment system not loaded. Please try again.");
         return;
@@ -233,7 +237,10 @@ export function BillingClient({ data }: { data: BillingData }) {
         customer: checkout.customerId
           ? { id: checkout.customerId }
           : { email: checkout.email },
-        customData: { organizationId: checkout.organizationId },
+        customData: {
+          organizationId: checkout.organizationId,
+          organizationSignature: checkout.organizationSignature,
+        },
       });
     } catch (error) {
       showError(error, "Failed to start checkout");
@@ -348,7 +355,9 @@ export function BillingClient({ data }: { data: BillingData }) {
             <div className="flex items-center justify-between text-sm">
               <span className="text-muted-foreground">Retention</span>
               <span className="font-medium">
-                {data.limits.retentionDays} days
+                {data.limits.retentionDays === null
+                  ? "unlimited"
+                  : `${data.limits.retentionDays} days`}
               </span>
             </div>
           </CardContent>

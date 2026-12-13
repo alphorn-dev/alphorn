@@ -15,6 +15,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { Fingerprint, TriangleAlert } from "lucide-react";
 
 const CONFIRM_PHRASE = "delete my account";
@@ -58,7 +59,7 @@ export function DeleteAccountCard({
     setDeleting(true);
     try {
       if (!(await proveFactor(usePasskey))) return;
-      const result = await deleteAccount(hasPassword ? password : undefined);
+      const result = unwrap(await deleteAccount(hasPassword ? password : undefined));
       if (result.ok) {
         router.push("/sign-in");
         return;

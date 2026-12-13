@@ -12,12 +12,13 @@ import { oidcProviderId, sessionSatisfies2FA } from "./two-factor-policy";
 import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
+import { throttleSignIn } from "./sign-in-throttle";
 import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
 import { effectivePlan } from "../billing/subscription";
 import { truncate } from "@/channels/truncate";
-import { errorLogFields } from "@/channels/errors";
+import { errorLogFields, isExternalDeliveryError } from "@/channels/errors";
 import {
   verificationEmailTemplate,
   invitationEmailTemplate,
@@ -37,6 +38,22 @@ if (
   process.env.BETTER_AUTH_SECRET === "change-me-to-a-random-string"
 ) {
   throw new Error("BETTER_AUTH_SECRET is still the .env.example placeholder. Generate one with: openssl rand -base64 32");
+}
+
+// Warnings only: installs that start today must keep starting.
+if (process.env.NODE_ENV === "production") {
+  if ((process.env.BETTER_AUTH_SECRET ?? "").length < 32) {
+    logger.warn({ component: "auth" }, "BETTER_AUTH_SECRET is shorter than 32 characters. Generate one with: openssl rand -base64 32");
+  }
+  if (!process.env.BETTER_AUTH_URL) {
+    logger.warn({ component: "auth" }, "BETTER_AUTH_URL is not set: verification, reset and invitation links cannot be built");
+  }
+  if (!trustedProxies) {
+    logger.warn(
+      { component: "auth" },
+      "TRUSTED_PROXIES is not set: client IPs are taken from X-Forwarded-For / X-Real-IP as sent, so per-IP rate limits only hold if your proxy overwrites them",
+    );
+  }
 }
 
 function requireBaseUrl(): string {
@@ -107,9 +124,19 @@ async function targetOrgIds(
   ctx: OrgCtx,
   session: { session: Record<string, unknown> },
 ): Promise<string[]> {
-  const body = ctx.body as { organizationId?: unknown; organizationSlug?: unknown } | undefined;
+  const body = ctx.body as
+    | { organizationId?: unknown; organizationSlug?: unknown; invitationId?: unknown }
+    | undefined;
   const query = ctx.query as { organizationId?: unknown; organizationSlug?: unknown } | undefined;
   const str = (v: unknown) => (typeof v === "string" && v ? [v] : []);
+  // cancel-invitation takes only an invitation id and acts on the invitation's project.
+  if (ctx.path === "/organization/cancel-invitation") {
+    const [invitationId] = str(body?.invitationId);
+    const invitation = invitationId
+      ? await prisma.invitation.findUnique({ where: { id: invitationId }, select: { organizationId: true } })
+      : null;
+    return [invitation?.organizationId ?? UNKNOWN_ORG];
+  }
   const ids = [...str(body?.organizationId), ...str(query?.organizationId)];
   for (const slug of [...str(body?.organizationSlug), ...str(query?.organizationSlug)]) {
     const org = await prisma.organization.findUnique({ where: { slug }, select: { id: true } });
@@ -215,9 +242,13 @@ export const auth = betterAuth({
       const extra = args.find((a) => a && typeof a === "object" && !(a instanceof Error)) as
         | Record<string, unknown>
         | undefined;
-      const bindings = { ...(extra ?? {}), ...(err ? { error: err } : {}) };
+      // `err`: the key Pino serializes Errors under. Not for provider errors (SMTP): their
+      // message usually quotes the recipient address.
+      const errFields = !err ? {} : isExternalDeliveryError(err) ? errorLogFields(err) : { err };
+      const bindings = { ...(extra ?? {}), ...errFields };
+      // warn goes to info: Better Auth warns on every failed sign-in ("Invalid password",
+      // "User not found"), and logger.warn becomes a Sentry issue.
       const fn = level === "error" ? betterAuthLogger.error
-        : level === "warn" ? betterAuthLogger.warn
         : level === "debug" ? betterAuthLogger.debug
         : betterAuthLogger.info;
       fn(bindings, message);
@@ -309,6 +340,9 @@ export const auth = betterAuth({
         clientId: process.env.MICROSOFT_CLIENT_ID,
         clientSecret: process.env.MICROSOFT_CLIENT_SECRET!,
         tenantId: process.env.MICROSOFT_TENANT_ID || "common",
+        // No session for an email Microsoft does not report as verified (see accountLinking):
+        // the callback redirects to /sign-in?error=email_not_verified instead.
+        requireEmailVerification: true,
       },
     }),
   },
@@ -342,11 +376,24 @@ export const auth = betterAuth({
     user: {
       create: {
         // Every account-creating path (email sign-up, social, OIDC) lands here.
-        before: async (user) => {
+        before: async (user, ctx) => {
           if (!(await canCreateUser(user.email))) {
             throw new APIError("FORBIDDEN", {
               code: "SIGNUP_DISABLED",
               message: "Sign-ups are disabled. Ask an administrator for an invitation.",
+            });
+          }
+          // requireEmailVerification only withholds the session: the user and the Microsoft
+          // link would still be created, and start working once the address's real owner
+          // verifies it. A Microsoft tenant can assert any email, so create nothing.
+          const provider =
+            ctx?.path && SSO_SIGN_IN_PATHS.includes(ctx.path)
+              ? (ctx.params?.id ?? ctx.body?.provider)
+              : undefined;
+          if (provider === "microsoft" && !user.emailVerified) {
+            throw new APIError("FORBIDDEN", {
+              code: "email_not_verified",
+              message: "Your Microsoft account's email address is not verified.",
             });
           }
         },
@@ -361,6 +408,12 @@ export const auth = betterAuth({
 
       // Pending sessions, passkey names, wrong-code limit (./second-factor-hooks.ts).
       await secondFactorBefore(ctx);
+
+      if (ctx.path === "/sign-in/email") {
+        const email = ctx.body?.email;
+        if (typeof email === "string") await throttleSignIn(email);
+        return;
+      }
 
       if (ctx.path === "/sign-up/email") {
         const email = ctx.body?.email as string | undefined;

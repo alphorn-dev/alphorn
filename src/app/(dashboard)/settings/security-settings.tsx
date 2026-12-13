@@ -14,6 +14,7 @@ import {
 import { ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 
 export function SecuritySettings({
   requireTwoFactor,
@@ -34,7 +35,7 @@ export function SecuritySettings({
     setEnabled(checked);
     setPending(true);
     try {
-      await updateRequireTwoFactor(checked);
+      unwrap(await updateRequireTwoFactor(checked));
       toast.success(
         checked
           ? "Two-factor authentication is now required for all members"

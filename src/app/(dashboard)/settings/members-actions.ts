@@ -7,13 +7,20 @@ import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { randomBytes } from "crypto";
+import { z } from "zod";
+import { APIError } from "better-auth/api";
+import { idSchema } from "@/lib/schemas";
+import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 
-const INVITABLE_ROLES = ["member", "admin"] as const;
-type InvitableRole = (typeof INVITABLE_ROLES)[number];
+const roleSchema = z.enum(["member", "admin"], { error: "Invalid role" });
 
-function assertInvitableRole(role: string): asserts role is InvitableRole {
-  if (!(INVITABLE_ROLES as readonly string[]).includes(role)) {
-    throw new Error("Invalid role");
+/** Better Auth rejects with a readable APIError (e.g. "already a member"): return it, don't mask it. */
+async function authApi<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (err) {
+    if (err instanceof APIError && err.statusCode < 500 && err.message) throw new UserError(err.message);
+    throw err;
   }
 }
 
@@ -40,66 +47,74 @@ export async function getInvitations() {
   });
 }
 
-export async function inviteMember(email: string, role: string) {
-  assertInvitableRole(role);
+export async function inviteMember(emailArg: string, roleArg: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    const email = z.email("Enter a valid email address").max(254).parse(emailArg);
+    const role = roleSchema.parse(roleArg);
 
-  const { orgId } = await requireAdminOrOwner();
+    await authApi(auth.api.createInvitation({
+      headers: await headers(),
+      body: {
+        organizationId: orgId,
+        email,
+        role,
+      },
+    }));
 
-  await auth.api.createInvitation({
-    headers: await headers(),
-    body: {
-      organizationId: orgId,
-      email,
-      role,
-    },
+    revalidatePath("/settings");
   });
-
-  revalidatePath("/settings");
 }
 
-export async function removeMember(memberId: string) {
-  const { orgId } = await requireAdminOrOwner();
+export async function removeMember(memberId: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    idSchema.parse(memberId);
 
-  const member = await prisma.member.findFirst({
-    where: { id: memberId, organizationId: orgId },
-  });
-  if (!member) throw new Error("Member not found");
-
-  if (member.role === "owner") {
-    const ownerCount = await prisma.member.count({
-      where: { organizationId: orgId, role: "owner" },
+    const member = await prisma.member.findFirst({
+      where: { id: memberId, organizationId: orgId },
     });
-    if (ownerCount <= 1) {
-      throw new Error("Cannot remove the last owner");
+    if (!member) throw new UserError("Member not found");
+
+    if (member.role === "owner") {
+      const ownerCount = await prisma.member.count({
+        where: { organizationId: orgId, role: "owner" },
+      });
+      if (ownerCount <= 1) {
+        throw new UserError("Cannot remove the last owner");
+      }
     }
-  }
 
-  await auth.api.removeMember({
-    headers: await headers(),
-    body: {
-      organizationId: orgId,
-      memberIdOrEmail: memberId,
-    },
+    await authApi(auth.api.removeMember({
+      headers: await headers(),
+      body: {
+        organizationId: orgId,
+        memberIdOrEmail: member.id,
+      },
+    }));
+
+    revalidatePath("/settings");
   });
-
-  revalidatePath("/settings");
 }
 
-export async function cancelInvitation(invitationId: string) {
-  const { orgId } = await requireAdminOrOwner();
+export async function cancelInvitation(invitationId: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    idSchema.parse(invitationId);
 
-  const invitation = await prisma.invitation.findFirst({
-    where: { id: invitationId, organizationId: orgId },
-    select: { id: true },
+    const invitation = await prisma.invitation.findFirst({
+      where: { id: invitationId, organizationId: orgId },
+      select: { id: true },
+    });
+    if (!invitation) throw new UserError("Invitation not found");
+
+    await authApi(auth.api.cancelInvitation({
+      headers: await headers(),
+      body: { invitationId: invitation.id },
+    }));
+
+    revalidatePath("/settings");
   });
-  if (!invitation) throw new Error("Invitation not found");
-
-  await auth.api.cancelInvitation({
-    headers: await headers(),
-    body: { invitationId },
-  });
-
-  revalidatePath("/settings");
 }
 
 export async function getInviteLinks() {
@@ -115,108 +130,117 @@ export async function getInviteLinks() {
   });
 }
 
-export async function createInviteLink(role: string) {
-  assertInvitableRole(role);
+export async function createInviteLink(roleArg: string): Promise<ActionResult<string>> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    const role = roleSchema.parse(roleArg);
 
-  const { session, orgId } = await requireAdminOrOwner();
+    const token = randomBytes(32).toString("hex");
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
-  const token = randomBytes(32).toString("hex");
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+    await prisma.inviteLink.create({
+      data: {
+        token,
+        organizationId: orgId,
+        role,
+        expiresAt,
+        createdByUserId: session.user.id,
+      },
+    });
 
-  await prisma.inviteLink.create({
-    data: {
-      token,
-      organizationId: orgId,
-      role,
-      expiresAt,
-      createdByUserId: session.user.id,
-    },
+    void reportAdminAction(session.user.id, "invite_link.create", `organization:${orgId}`);
+    revalidatePath("/settings");
+
+    const baseUrl = process.env.BETTER_AUTH_URL || "http://localhost:3000";
+    return `${baseUrl}/invite/${token}`;
   });
-
-  void reportAdminAction(session.user.id, "invite_link.create", `organization:${orgId}`);
-  revalidatePath("/settings");
-
-  const baseUrl = process.env.BETTER_AUTH_URL || "http://localhost:3000";
-  return `${baseUrl}/invite/${token}`;
 }
 
-export async function updateMemberRole(memberId: string, role: string) {
-  assertInvitableRole(role);
+export async function updateMemberRole(memberId: string, roleArg: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    idSchema.parse(memberId);
+    const role = roleSchema.parse(roleArg);
 
-  const { orgId } = await requireAdminOrOwner();
+    const member = await prisma.member.findFirst({
+      where: { id: memberId, organizationId: orgId },
+    });
+    if (!member) throw new UserError("Member not found");
 
-  const member = await prisma.member.findFirst({
-    where: { id: memberId, organizationId: orgId },
+    if (member.role === "owner") {
+      throw new UserError("Cannot change the role of an owner - use transfer ownership instead");
+    }
+
+    await authApi(auth.api.updateMemberRole({
+      headers: await headers(),
+      body: {
+        organizationId: orgId,
+        memberId: member.id,
+        role,
+      },
+    }));
+
+    revalidatePath("/settings");
   });
-  if (!member) throw new Error("Member not found");
-
-  if (member.role === "owner") {
-    throw new Error("Cannot change the role of an owner - use transfer ownership instead");
-  }
-
-  await auth.api.updateMemberRole({
-    headers: await headers(),
-    body: {
-      organizationId: orgId,
-      memberId,
-      role,
-    },
-  });
-
-  revalidatePath("/settings");
 }
 
-export async function transferOwnership(memberId: string) {
-  const { session, orgId, role } = await requireAdminOrOwner();
-  if (role !== "owner") {
-    throw new Error("Only owners can transfer ownership");
-  }
+export async function transferOwnership(memberId: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { session, orgId, role } = await requireAdminOrOwner();
+    if (role !== "owner") {
+      throw new UserError("Only owners can transfer ownership");
+    }
+    idSchema.parse(memberId);
 
-  const callerMember = await prisma.member.findFirst({
-    where: { organizationId: orgId, userId: session.user.id },
-    select: { id: true },
+    const callerMember = await prisma.member.findFirst({
+      where: { organizationId: orgId, userId: session.user.id },
+      select: { id: true },
+    });
+    if (!callerMember) throw new Error("Permission denied");
+
+    const targetMember = await prisma.member.findFirst({
+      where: { id: memberId, organizationId: orgId },
+    });
+    if (!targetMember) throw new UserError("Member not found");
+
+    if (targetMember.userId === session.user.id) {
+      throw new UserError("Cannot transfer ownership to yourself");
+    }
+
+    await authApi(auth.api.updateMemberRole({
+      headers: await headers(),
+      body: {
+        organizationId: orgId,
+        memberId: targetMember.id,
+        role: "owner",
+      },
+    }));
+
+    await authApi(auth.api.updateMemberRole({
+      headers: await headers(),
+      body: {
+        organizationId: orgId,
+        memberId: callerMember.id,
+        role: "admin",
+      },
+    }));
+
+    revalidatePath("/settings");
   });
-  if (!callerMember) throw new Error("Permission denied");
-
-  const targetMember = await prisma.member.findFirst({
-    where: { id: memberId, organizationId: orgId },
-  });
-  if (!targetMember) throw new Error("Member not found");
-
-  if (targetMember.userId === session.user.id) {
-    throw new Error("Cannot transfer ownership to yourself");
-  }
-
-  await auth.api.updateMemberRole({
-    headers: await headers(),
-    body: {
-      organizationId: orgId,
-      memberId,
-      role: "owner",
-    },
-  });
-
-  await auth.api.updateMemberRole({
-    headers: await headers(),
-    body: {
-      organizationId: orgId,
-      memberId: callerMember.id,
-      role: "admin",
-    },
-  });
-
-  revalidatePath("/settings");
 }
 
-export async function revokeInviteLink(id: string) {
-  const { session, orgId } = await requireAdminOrOwner();
+export async function revokeInviteLink(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { session, orgId } = await requireAdminOrOwner();
+    idSchema.parse(id);
 
-  const link = await prisma.inviteLink.findFirst({
-    where: { id, organizationId: orgId },
+    const link = await prisma.inviteLink.findFirst({
+      where: { id, organizationId: orgId },
+    });
+    if (!link) throw new UserError("Invite link not found");
+
+    await prisma.inviteLink.delete({ where: { id: link.id } });
+    void reportAdminAction(session.user.id, "invite_link.revoke", `organization:${orgId}`);
+    revalidatePath("/settings");
   });
-  if (!link) throw new Error("Invite link not found");
-
-  await prisma.inviteLink.delete({ where: { id } });
-  void reportAdminAction(session.user.id, "invite_link.revoke", `organization:${orgId}`);
-  revalidatePath("/settings");
 }

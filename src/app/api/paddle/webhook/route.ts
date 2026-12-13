@@ -12,6 +12,7 @@ import { paddleEnv } from "@/lib/billing/env";
 import { getPlanFromPriceId, getMessagePackPriceId } from "@/lib/billing/plans";
 import { limitsForSubscription } from "@/lib/billing/subscription";
 import { recordSubscriptionTransition } from "@/lib/billing/subscription-events";
+import { verifyOrganizationSignature } from "@/lib/billing/checkout-signature";
 import { prisma } from "@/lib/db";
 import {
   PayloadTooLargeError,
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
 
   const signature = request.headers.get("paddle-signature");
   if (!signature) {
-    log.warn("Missing paddle-signature header");
+    log.info("Missing paddle-signature header");
     void security.webhookSignatureInvalid({ ...requestInfo(request, security.clientIp, security.country), source: "paddle", reason: "missing" });
     return NextResponse.json({ error: "Missing signature" }, { status: 400 });
   }
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
     rawBody = await readBodyWithLimit(request, PADDLE_WEBHOOK_BODY_LIMIT_BYTES);
   } catch (err) {
     if (err instanceof PayloadTooLargeError) {
-      log.warn(
+      log.info(
         { limit: err.limit },
         "Paddle webhook payload too large",
       );
@@ -72,7 +73,7 @@ export async function POST(request: Request) {
   try {
     event = await paddle.webhooks.unmarshal(rawBody, webhookSecret, signature);
   } catch (err) {
-    log.warn({ err }, "Webhook signature verification failed");
+    log.info({ err }, "Webhook signature verification failed");
     void security.webhookSignatureInvalid({ ...requestInfo(request, security.clientIp, security.country), source: "paddle", reason: "invalid" });
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
@@ -208,7 +209,11 @@ async function dispatch(tx: Tx, event: EventEntity) {
       break;
 
     case EventName.TransactionCompleted:
-      await handleTransactionCompleted(tx, event.data as TransactionNotification);
+      await handleTransactionCompleted(
+        tx,
+        event.data as TransactionNotification,
+        event.eventId,
+      );
       break;
 
     default:
@@ -220,23 +225,69 @@ async function dispatch(tx: Tx, event: EventEntity) {
 }
 
 /**
- * Resolve the org for a subscription event. Falls back from customData →
- * paddleSubscriptionId → paddleCustomerId. Throws a RetryableError when the
- * subscription clearly belongs to us (has customerId/subId we know about) but
- * we can't link it yet - Paddle will retry until the checkout completes.
+ * The org claimed in checkout customData, if it can be trusted. The browser
+ * sets customData, so a claim counts only when it carries our signature
+ * (handed to an admin of that org by the billing actions) or when that org is
+ * already bound to this event's Paddle customer (subscriptions from before
+ * signing existed). `refused` is the claimed org id when a claim was ignored.
+ */
+async function trustedCustomDataOrg(
+  tx: Tx,
+  customData: unknown,
+  customerId: string | null,
+): Promise<{ orgId: string | null; refused: string | null }> {
+  const fields = customData as Record<string, unknown> | null;
+  const claimed = fields?.organizationId;
+  if (typeof claimed !== "string") return { orgId: null, refused: null };
+  if (verifyOrganizationSignature(claimed, fields?.organizationSignature)) {
+    return { orgId: claimed, refused: null };
+  }
+  if (customerId) {
+    const bound = await tx.subscription.findUnique({
+      where: { organizationId: claimed },
+      select: { paddleCustomerId: true },
+    });
+    if (bound?.paddleCustomerId === customerId) return { orgId: claimed, refused: null };
+  }
+  return { orgId: null, refused: claimed };
+}
+
+// Someone paid but the event names an org we cannot verify: refuse it, and
+// log at error so the operator sees a customer who was not provisioned.
+function refuseUnverifiedClaim(
+  claimedOrganizationId: string,
+  customerId: string | null,
+  eventId: string,
+): never {
+  log.error(
+    { claimedOrganizationId, customerId, eventId },
+    "Paddle event not provisioned: customData.organizationId is not verified",
+  );
+  throw new RejectedEventError(
+    `unverified customData.organizationId=${claimedOrganizationId}`,
+  );
+}
+
+/**
+ * Resolve the org for a subscription event. Falls back from trusted
+ * customData → paddleSubscriptionId → paddleCustomerId. Returns null when
+ * nothing links it yet; the caller asks Paddle to retry.
  */
 async function resolveOrgIdForSubscription(
   tx: Tx,
   data: SubscriptionNotification,
+  eventId: string,
 ): Promise<string | null> {
-  const fromCustomData = (data.customData as Record<string, unknown> | null)
-    ?.organizationId;
-  if (typeof fromCustomData === "string") {
-    // Guard against forged customData. A client controls checkout customData
-    // before Paddle signs it, so a bad actor could point at a victim org.
-    // Reject permanently if the event's paddleCustomerId is already bound to
-    // a different org, or the claimed org is already bound to a different
-    // paddleCustomerId - the binding must be consistent.
+  const { orgId: fromCustomData, refused } = await trustedCustomDataOrg(
+    tx,
+    data.customData,
+    data.customerId,
+  );
+  if (fromCustomData) {
+    // Keep the binding consistent even for a trusted claim: reject
+    // permanently if the event's paddleCustomerId is already bound to a
+    // different org, or the claimed org is already bound to a different
+    // paddleCustomerId.
     const byCustomer = await tx.subscription.findUnique({
       where: { paddleCustomerId: data.customerId },
       select: { organizationId: true },
@@ -273,6 +324,7 @@ async function resolveOrgIdForSubscription(
   });
   if (byCustomerId) return byCustomerId.organizationId;
 
+  if (refused) refuseUnverifiedClaim(refused, data.customerId, eventId);
   return null;
 }
 
@@ -304,7 +356,7 @@ async function handleSubscriptionUpdate(
   data: SubscriptionNotification,
   paddleEventId: string,
 ) {
-  const organizationId = await resolveOrgIdForSubscription(tx, data);
+  const organizationId = await resolveOrgIdForSubscription(tx, data, paddleEventId);
   if (!organizationId) {
     // The checkout's customData is the only authoritative source for the
     // very first event on a new subscription. If it's missing AND we have no
@@ -503,7 +555,7 @@ async function handleSubscriptionStatus(
   status: "cancelled" | "paused" | "past_due",
   paddleEventId: string,
 ) {
-  const organizationId = await resolveOrgIdForSubscription(tx, data);
+  const organizationId = await resolveOrgIdForSubscription(tx, data, paddleEventId);
   if (!organizationId) {
     throw new RetryableError(
       `Cannot resolve organizationId for subscription ${data.id} (${status})`,
@@ -578,6 +630,7 @@ async function handleSubscriptionStatus(
 async function handleTransactionCompleted(
   tx: Tx,
   data: TransactionNotification,
+  paddleEventId: string,
 ) {
   const messagePackPriceId = getMessagePackPriceId();
   if (!messagePackPriceId) return;
@@ -590,10 +643,12 @@ async function handleTransactionCompleted(
   const totalPacks = packItems.reduce((sum, item) => sum + item.quantity, 0);
   if (totalPacks <= 0) return;
 
-  const fromCustomData = (data.customData as Record<string, unknown> | null)
-    ?.organizationId;
-  let orgId: string | null =
-    typeof fromCustomData === "string" ? fromCustomData : null;
+  const { orgId: fromCustomData, refused } = await trustedCustomDataOrg(
+    tx,
+    data.customData,
+    data.customerId,
+  );
+  let orgId = fromCustomData;
 
   if (!orgId && data.subscriptionId) {
     const bySub = await tx.subscription.findUnique({
@@ -610,6 +665,7 @@ async function handleTransactionCompleted(
     orgId = byCustomer?.organizationId ?? null;
   }
 
+  if (!orgId && refused) refuseUnverifiedClaim(refused, data.customerId, paddleEventId);
   if (!orgId) {
     throw new RetryableError(
       `Cannot resolve organizationId for transaction ${data.id}`,

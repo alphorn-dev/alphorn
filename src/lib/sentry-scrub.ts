@@ -1,3 +1,5 @@
+import type { ExhaustiveDataCollection } from "@sentry/node";
+
 // Nothing secret may leave the process through Sentry or OpenTelemetry:
 // - Outbound channel URLs carry credentials in their path or query (Telegram
 //   bot tokens, Slack/Discord/Teams webhook paths, ntfy/Gotify/Matrix tokens):
@@ -6,7 +8,8 @@
 //   callbacks) and in a few paths (SECRET_SEGMENT): the query is dropped and
 //   those segments are redacted.
 // - Request headers, cookies and bodies (API keys, session cookies, webhook
-//   payloads) are dropped from Sentry events.
+//   payloads, sign-in passwords) and client IPs are not collected
+//   (dataCollection) and are dropped again from Sentry events and spans.
 
 const FULL_URL_KEYS = ["url", "http.url", "url.full"];
 const PARTIAL_URL_KEYS = ["http.target", "url.path", "url.query"];
@@ -29,6 +32,15 @@ export function urlOrigin(value: unknown): unknown {
 export function scrubPath(value: unknown): string {
   return String(value).replace(/[?#]\S*/g, "").replace(SECRET_SEGMENT, "$1/[Filtered]");
 }
+
+// Bodies and client addresses Sentry puts on spans (before beforeSendSpan runs).
+const SPAN_PII_KEYS = [
+  "http.request.body.data",
+  "http.response.body.data",
+  "user.ip_address",
+  "client.address",
+  "network.peer.address",
+];
 
 const urlsToOrigin = (v: unknown) => String(v).replace(/https?:\/\/\S+/g, (u) => String(urlOrigin(u)));
 
@@ -55,6 +67,11 @@ export function scrubSpan<T extends { name: string; attributes: Record<string, u
   span: T,
 ): T {
   const attrs = span.attributes;
+  for (const key of Object.keys(attrs)) {
+    if (SPAN_PII_KEYS.includes(key) || key.startsWith("http.request.header.") || key.startsWith("http.response.header.")) {
+      delete attrs[key];
+    }
+  }
   const op = attrs["sentry.op"];
   if ((typeof op === "string" && op.startsWith("http.client")) || "url.full" in attrs) {
     scrubData(attrs);
@@ -71,11 +88,18 @@ interface ScrubbableEvent {
   transaction?: string;
   request?: { url?: string; query_string?: unknown; headers?: unknown; cookies?: unknown; data?: unknown };
   breadcrumbs?: Crumb[];
+  user?: { ip_address?: unknown };
+  contexts?: { [key: string]: unknown };
 }
 
-/** beforeSend / beforeSendTransaction: no headers, cookies, body or query; secret path segments redacted. */
+/** beforeSend / beforeSendTransaction: no headers, cookies, body, query or client IP; secret path segments redacted. */
 export function scrubEvent<T extends ScrubbableEvent>(event: T): T {
   if (event.transaction) event.transaction = scrubPath(event.transaction);
+  // Set by onRequestError (captureRequestError): path plus query.
+  const nextjs = event.contexts?.nextjs as { request_path?: unknown } | undefined;
+  if (nextjs?.request_path) nextjs.request_path = scrubPath(nextjs.request_path);
+  // The user id (Sentry.setUser) stays.
+  if (event.user) delete event.user.ip_address;
   const req = event.request;
   if (req) {
     if (req.url) req.url = scrubPath(req.url);
@@ -88,8 +112,29 @@ export function scrubEvent<T extends ScrubbableEvent>(event: T): T {
   return event;
 }
 
+// Sentry 11 collects all of these by default (sendDefaultPii is gone). Exhaustive,
+// so an SDK update that adds a category fails typecheck until it is decided here.
+const dataCollection = {
+  userInfo: false,
+  cookies: false,
+  httpHeaders: { request: false, response: false },
+  httpBodies: [],
+  urlQueryParams: false,
+  graphQL: { document: false, variables: false },
+  genAI: { inputs: false, outputs: false },
+  mcp: { inputs: false, outputs: false },
+  databaseQueryData: false,
+  queues: false,
+  stackFrameVariables: false,
+  frameContextLines: 5,
+} satisfies ExhaustiveDataCollection;
+
 /** Spread into every Sentry.init (server, browser, worker, SSE server). */
 export const sentryScrubOptions = {
+  dataCollection,
+  // No sentry-trace/baggage on outgoing requests: they go to user-supplied channel
+  // URLs, and there is no downstream service of our own to propagate to.
+  tracePropagationTargets: [],
   beforeBreadcrumb: scrubBreadcrumb,
   beforeSendSpan: scrubSpan,
   beforeSend: scrubEvent,

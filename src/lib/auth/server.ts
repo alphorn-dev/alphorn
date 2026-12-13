@@ -6,6 +6,7 @@ import { auth } from ".";
 import { sessionSatisfies2FA } from "./two-factor-policy";
 import { factorState } from "./second-factor-hooks";
 import { secondFactorPending } from "./second-factor";
+import { UserError } from "../action-result";
 
 async function resolveActiveOrgId(
   userId: string,
@@ -141,7 +142,7 @@ export const requireSession = cache(async () => {
       });
       if (settings?.requireTwoFactor) {
         void reportDenied(session.user.id, "project:require_2fa");
-        throw new Error("Two-factor authentication is required for this project");
+        throw new UserError("Two-factor authentication is required for this project");
       }
     }
   }
@@ -153,7 +154,7 @@ export const requireOrgSession = cache(async () => {
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;
   if (!orgId) {
-    throw new Error("No active project");
+    throw new UserError("No active project");
   }
   return { session, orgId };
 });
@@ -179,7 +180,7 @@ export async function requireAdminOrOwner() {
   const role = await getMemberRole();
   if (!role || !["owner", "admin"].includes(role)) {
     void reportDenied(session.user.id, "project:admin");
-    throw new Error("Permission denied");
+    throw new UserError("Permission denied");
   }
   return { session, orgId, role };
 }

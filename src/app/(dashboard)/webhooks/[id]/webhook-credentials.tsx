@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { regenerateApiKey, regeneratePublicId, updateWebhookRequireAuth } from "../actions";
+import { unwrap } from "@/lib/action-result";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,7 +41,7 @@ export function WebhookCredentials({
   async function handleRegenerate() {
     setRegenerating(true);
     try {
-      const newKey = await regenerateApiKey(webhookId);
+      const newKey = unwrap(await regenerateApiKey(webhookId));
       setRevealedKey(newKey);
       toast.success("API key regenerated");
     } catch {
@@ -53,7 +54,7 @@ export function WebhookCredentials({
   async function handleRegenerateUrl() {
     setRegeneratingUrl(true);
     try {
-      const newPublicId = await regeneratePublicId(webhookId);
+      const newPublicId = unwrap(await regeneratePublicId(webhookId));
       setEndpointUrl(endpointUrl.replace(/\/n\/[^/]+$/, `/n/${newPublicId}`));
       toast.success("Endpoint URL regenerated");
     } catch {
@@ -66,7 +67,7 @@ export function WebhookCredentials({
   async function handleToggleAuth(checked: boolean) {
     setRequireAuth(checked);
     try {
-      await updateWebhookRequireAuth(webhookId, checked);
+      unwrap(await updateWebhookRequireAuth(webhookId, checked));
       toast.success(checked ? "API key required" : "API key disabled - URL is the secret");
     } catch {
       setRequireAuth(!checked);
