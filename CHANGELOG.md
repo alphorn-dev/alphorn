@@ -4,6 +4,15 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ## [Unreleased]
 
+### Before you upgrade
+
+This release has changes that can break an existing setup. Check these first; details are in the sections below.
+
+- **Node.js 24 is the minimum** if you run Alphorn outside Docker.
+- **SMTP with a username or password requires TLS** (port 465, or STARTTLS on 587). A plaintext-only server on port 25 or 2525 stops sending.
+- **Microsoft 365 work accounts need the `email` and `xms_edov` ID-token claims** in your app registration for new sign-ups and account linking. Accounts that are already linked keep working.
+- **Log lines use level names and ISO timestamps**: filters on the numeric `level` need to switch to `"info"`, `"error"` and so on.
+
 ### Added
 
 - **Email when someone signs up with an address that already has an account**: the sign-up page still answers as for a new account, so it does not reveal which addresses are registered, but the account's owner now gets an email saying they already have an account, with links to sign in or reset the password (at most one per hour). Needs SMTP.
