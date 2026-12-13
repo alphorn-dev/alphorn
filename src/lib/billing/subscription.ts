@@ -171,7 +171,8 @@ export async function checkMessageQuotaForSubscription(
   organizationId: string,
   sub: QuotaSubscription,
 ): Promise<
-  | { allowed: true }
+  // `limit` and `usage` are set when a limit applies, so a batch can be checked against what is left.
+  | { allowed: true; limit?: number; usage?: number; plan?: string }
   | { allowed: false; limit: number; usage: number; plan: string }
 > {
   if (!isBillingEnabled()) return { allowed: true };
@@ -181,6 +182,5 @@ export async function checkMessageQuotaForSubscription(
 
   const usage = await countMessagesInPeriod(organizationId, usagePeriodStart(sub));
 
-  if (usage < limits.messages) return { allowed: true };
-  return { allowed: false, limit: limits.messages, usage, plan: sub.plan };
+  return { allowed: usage < limits.messages, limit: limits.messages, usage, plan: sub.plan };
 }

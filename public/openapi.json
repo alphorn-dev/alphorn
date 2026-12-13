@@ -223,7 +223,7 @@
         }
       },
       "QuotaExceeded": {
-        "description": "Monthly message quota exceeded (hosted plans only). Do not retry until the quota resets. With the Pulseward security SDK in enforce mode, also: too many invalid API keys from this IP; then a `Retry-After` header says when to retry.",
+        "description": "Monthly message quota exceeded (hosted plans only), or a batch has more items than the quota has left. Do not retry until the quota resets. With the Pulseward security SDK in enforce mode, also: too many invalid API keys from this IP; then a `Retry-After` header says when to retry.",
         "content": {
           "application/json": {
             "schema": {

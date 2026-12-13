@@ -31,7 +31,7 @@ const SUSPECT_ESCAPE = /\\u0000|\\u[dD][89a-fA-F]/;
 class UnstorableJsonError extends Error {}
 
 // Items of one JSON array body. Each becomes a message of its own and counts against the
-// plan's quota; the quota itself is checked once per request, before the body is read.
+// plan's quota: a batch that does not fit into what is left of it is rejected as a whole.
 const MAX_BATCH_ITEMS = 20;
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
@@ -211,6 +211,13 @@ export async function ingestWebhook({
       logger.info({ webhookId: webhook.id, contentType }, error);
       return NextResponse.json({ error }, { status: 400 });
     }
+  }
+
+  if (bodies && quota.limit !== undefined && quota.usage !== undefined && quota.usage + bodies.length > quota.limit) {
+    return NextResponse.json(
+      { error: "Message quota exceeded", limit: quota.limit, usage: quota.usage, plan: quota.plan },
+      { status: 429 },
+    );
   }
 
   // Sanitize every item before storing any, so a bad one rejects the whole request.

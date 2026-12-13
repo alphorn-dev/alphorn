@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   loggerChild: vi.fn(),
   checkQuota: vi.fn<
     (...args: unknown[]) => Promise<
-      | { allowed: true }
+      | { allowed: true; limit?: number; usage?: number; plan?: string }
       | { allowed: false; limit: number; usage: number; plan: string }
     >
   >(async () => ({ allowed: true })),
@@ -522,6 +522,19 @@ describe("POST /n/:publicId - webhook receiver", () => {
       const res = await send('"just a string"');
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: "JSON body must be an object or an array of objects" });
+    });
+
+    it("rejects a batch that does not fit into the remaining quota, and stores nothing", async () => {
+      const items = (n: number) => JSON.stringify(Array.from({ length: n }, () => ({ title: "t" })));
+      mocks.checkQuota.mockResolvedValue({ allowed: true, limit: 100, usage: 95, plan: "free" });
+
+      const res = await send(items(6));
+      expect(res.status).toBe(429);
+      expect(await res.json()).toEqual({ error: "Message quota exceeded", limit: 100, usage: 95, plan: "free" });
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+
+      expect((await send(items(5))).status).toBe(201);
+      expect(mocks.persistMessage).toHaveBeenCalledTimes(5);
     });
 
     it("extracts and filters every item before storing the first", async () => {
