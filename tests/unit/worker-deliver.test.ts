@@ -198,6 +198,22 @@ describe("handleDelivery", () => {
     ]);
   });
 
+  it("throttles Google Chat to one send per second per channel", async () => {
+    mocks.findDelivery.mockResolvedValue(
+      makeDelivery({ channel: { ...makeDelivery().channel, type: "google-chat" } })
+    );
+    const { RateLimitError } = await import("@/lib/rate-limit");
+    mocks.enforceRateLimit.mockRejectedValue(new RateLimitError(400));
+
+    const { handleDelivery } = await import("@/worker/deliver");
+    await handleDelivery({ deliveryId: "del_1" });
+
+    expect(mocks.enforceRateLimit).toHaveBeenCalledWith("channel-send:ch_1", 1, 1000);
+    expect(mocks.queueInsert).toHaveBeenCalledWith("delivery", [
+      { data: { deliveryId: "del_1", trace: undefined }, startAfter: 1 },
+    ]);
+  });
+
   it("skips the delivery when the claim finds no eligible row", async () => {
     mocks.findDelivery.mockResolvedValue(makeDelivery({ status: "DELIVERED" }));
     mocks.updateManyDelivery.mockResolvedValue({ count: 0 });

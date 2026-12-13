@@ -29,6 +29,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Fixed
 
+- **Google Chat channels no longer hit "Too Many Requests"**: Google Chat accepts one message per second per space, so Alphorn now sends at most one message per second per Google Chat channel and queues the rest instead of failing and retrying them. Two Google Chat channels posting to the same space can still exceed the limit together.
 - **Errors show their real reason**: saving webhooks and channels, resending deliveries, billing, project settings, members, invitations and profile changes now show the actual message (for example "Channel limit reached", "Invite link has expired", "User is already a member") instead of a generic "Failed to ..." toast. The channel Test button shows the provider's error (for example an invalid token).
 - **The standalone worker exits with an error code after a fatal error**: a failed startup or an uncaught error now exits with code 1, so restart policies bring the worker back instead of it exiting 0 or running on in a broken state.
 - **Worker errors outside the channel send are logged**: database errors while processing a delivery reached neither the logs nor Sentry before.
