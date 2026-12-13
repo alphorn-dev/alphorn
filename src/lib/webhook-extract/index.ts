@@ -16,6 +16,8 @@ interface ExtractInput {
   headers: Record<string, string>;
   /** "auto": known-source formatting, "none": generic heuristic only, "template": use `templates`. */
   mode: ExtractMode;
+  /** "auto" only: the sender chosen on the webhook, or null to detect it. */
+  source?: string | null;
   templates: WebhookTemplates;
   /** Pre-normalized title/message (e.g. from a Slack-compatible payload) used instead of the generic heuristic guess when there's no template. */
   fallback?: { title: string | null; message: string };
@@ -111,7 +113,7 @@ export function extractFromPayload(input: ExtractInput): ExtractResult {
   const { body, headers, mode, fallback } = input;
 
   if (mode === "auto") {
-    const auto = extractAuto(body, headers);
+    const auto = extractAuto(body, headers, input.source);
     if (auto) return finalize(auto, body);
   }
 

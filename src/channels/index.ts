@@ -21,5 +21,7 @@ import "./opsgenie";
 import "./sendgrid";
 import "./mailgun";
 import "./vonage-sms";
+import "./claude-code-task";
+import "./github-issue";
 
 export { getChannel, getAllChannels, getChannelTypes } from "./registry";

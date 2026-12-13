@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { registerChannel } from "@/channels/registry";
+import { getChannel, registerChannel } from "@/channels/registry";
 import { PermanentChannelError } from "@/channels/errors";
 import type {
   ChannelHandler,
@@ -29,7 +29,14 @@ export function setTestChannelBehavior(next: Behavior): void {
 
 export function resetTestChannel(): void {
   behavior = { kind: "success" };
+  delete getChannel(TEST_CHANNEL_TYPE)!.atMostOnce;
   calls.length = 0;
+}
+
+/** Marks the test channel at-most-once until the next resetTestChannel(). */
+export function setTestChannelAtMostOnce(): void {
+  // registerChannel stores a copy, so the flag goes on the registered handler.
+  getChannel(TEST_CHANNEL_TYPE)!.atMostOnce = true;
 }
 
 export function testChannelCalls(): ReadonlyArray<Call> {

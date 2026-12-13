@@ -7,10 +7,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxTrigger,
+  ComboboxValue,
+} from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { EXTRACT_MODES, type ExtractMode } from "@/lib/webhook-extract/mode";
+import { SOURCE_OPTIONS } from "@/lib/webhook-extract/sources/meta";
 
 export interface MessageTemplates {
   titleTemplate: string;
@@ -38,15 +49,26 @@ const MODE_HINTS: Record<ExtractMode, string> = {
   template: "Fields resolve {path.to.field} against the payload. Empty fields use the generic detection.",
 };
 
+// First entry is "no source chosen": its empty value is never stored.
+const SOURCE_ITEMS = [
+  { value: "", label: "Detect automatically" },
+  ...SOURCE_OPTIONS.map((s) => ({ value: s.id as string, label: s.name })),
+];
+
 export function MessageFormatFields({
   mode,
+  source,
   templates,
   onChange,
+  onSourceChange,
   disabled,
 }: {
   mode: ExtractMode;
+  /** Sender chosen for "auto" mode, or null to detect it. */
+  source: string | null;
   templates: MessageTemplates;
   onChange: (mode: ExtractMode, templates: MessageTemplates) => void;
+  onSourceChange: (source: string | null) => void;
   disabled?: boolean;
 }) {
   function setField(field: keyof MessageTemplates, fieldValue: string) {
@@ -79,6 +101,38 @@ export function MessageFormatFields({
           {MODE_HINTS[mode]}
         </p>
       </div>
+
+      {mode === "auto" && (
+        <div className="space-y-2">
+          <Label>Source</Label>
+          <Combobox
+            items={SOURCE_ITEMS}
+            value={SOURCE_ITEMS.find((item) => item.value === (source ?? "")) ?? SOURCE_ITEMS[0]}
+            onValueChange={(item) => {
+              if (item) onSourceChange(item.value || null);
+            }}
+            disabled={disabled}
+          >
+            <ComboboxTrigger className="w-full max-w-xs" aria-label="Source">
+              <ComboboxValue />
+            </ComboboxTrigger>
+            <ComboboxContent>
+              <ComboboxInput placeholder="Search sources" aria-label="Search sources" />
+              <ComboboxEmpty>No source found.</ComboboxEmpty>
+              <ComboboxList>
+                {(item: (typeof SOURCE_ITEMS)[number]) => (
+                  <ComboboxItem key={item.value} value={item}>
+                    {item.label}
+                  </ComboboxItem>
+                )}
+              </ComboboxList>
+            </ComboboxContent>
+          </Combobox>
+          <p className="text-xs text-muted-foreground">
+            Choose the sender if detection picks the wrong one. Payloads that are not from it use the generic detection.
+          </p>
+        </div>
+      )}
 
       {mode === "template" && (
         <>

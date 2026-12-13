@@ -30,6 +30,14 @@ const SUSPECT_ESCAPE = /\\u0000|\\u[dD][89a-fA-F]/;
 
 class UnstorableJsonError extends Error {}
 
+// Items of one JSON array body. Each becomes a message of its own and counts against the
+// plan's quota: a batch that does not fit into what is left of it is rejected as a whole.
+const MAX_BATCH_ITEMS = 20;
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function cleanString(value: string): string {
   const s = value.includes("\u0000") ? value.replaceAll("\u0000", "") : value;
   return s.isWellFormed() ? s : s.toWellFormed();
@@ -153,24 +161,17 @@ export async function ingestWebhook({
   rawBody = rawBody.replaceAll("\u0000", "");
 
   const contentType = req.headers.get("content-type") || "";
-  let title: string | null;
-  let messageText: string;
-  let priority: number | null;
-  let tags: string[];
-  let payload: Record<string, unknown> | null;
-  // Reuse the raw request text for the jsonb insert instead of re-serializing
-  // the parsed object. Only safe when payload is exactly JSON.parse(rawBody)
-  // (a plain object) that sanitizeParsedBody left untouched and that has no
-  // suspect number literals - set alongside payload in the JSON branch only.
-  let payloadJson: string | undefined;
 
   // Any "json" content type (incl. application/*+json) is parsed as JSON, and
-  // so is an undeclared body that looks like an object: `curl -d '{...}'`
-  // sends application/x-www-form-urlencoded. Only a declared JSON body is
-  // rejected when it does not parse; anything else falls back to plain text.
+  // so is an undeclared body that looks like an object or an array of objects:
+  // `curl -d '{...}'` sends application/x-www-form-urlencoded. Only a declared
+  // JSON body is rejected when it does not parse; anything else falls back to
+  // plain text. An array is a batch: one message per item (Helius posts its
+  // transactions that way).
   const declaredJson = contentType.includes("json");
-  let body: Record<string, unknown> | null = null;
-  if (declaredJson || /^\s*\{/.test(rawBody)) {
+  let bodies: Record<string, unknown>[] | null = null;
+  let batch = false;
+  if (declaredJson || /^\s*[{[]/.test(rawBody)) {
     let parsed: unknown;
     try {
       parsed = rawBody ? JSON.parse(rawBody) : null;
@@ -183,24 +184,47 @@ export async function ingestWebhook({
         );
       }
     }
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      body = parsed as Record<string, unknown>;
-    } else if (declaredJson) {
-      logger.info(
-        { webhookId: webhook.id, contentType },
-        "JSON body must be an object",
-      );
-      return NextResponse.json(
-        { error: "JSON body must be an object" },
-        { status: 400 },
-      );
+    let error: string | null = null;
+    if (isJsonObject(parsed)) {
+      bodies = [parsed];
+    } else if (Array.isArray(parsed)) {
+      if (parsed.length > MAX_BATCH_ITEMS) {
+        // Undeclared, it stays what it was before batches existed: text.
+        if (declaredJson) {
+          logger.info({ webhookId: webhook.id, items: parsed.length }, "JSON array has too many items");
+          return NextResponse.json(
+            { error: `JSON array has more than ${MAX_BATCH_ITEMS} items`, limit: MAX_BATCH_ITEMS },
+            { status: 400 },
+          );
+        }
+      } else if (!parsed.every(isJsonObject)) {
+        error = "JSON array items must be objects";
+      } else if (declaredJson || parsed.length > 0) {
+        // Undeclared `[]` is more likely text than a batch.
+        bodies = parsed;
+        batch = true;
+      }
+    } else {
+      error = "JSON body must be an object or an array of objects";
+    }
+    if (error && declaredJson) {
+      logger.info({ webhookId: webhook.id, contentType }, error);
+      return NextResponse.json({ error }, { status: 400 });
     }
   }
 
-  let bodyChanged = false;
-  if (body) {
+  if (bodies && quota.limit !== undefined && quota.usage !== undefined && quota.usage + bodies.length > quota.limit) {
+    return NextResponse.json(
+      { error: "Message quota exceeded", limit: quota.limit, usage: quota.usage, plan: quota.plan },
+      { status: 429 },
+    );
+  }
+
+  // Sanitize every item before storing any, so a bad one rejects the whole request.
+  const changed: boolean[] = [];
+  for (const body of bodies ?? []) {
     try {
-      bodyChanged = sanitizeParsedBody(body);
+      changed.push(sanitizeParsedBody(body));
     } catch (err) {
       if (!(err instanceof UnstorableJsonError)) throw err;
       logger.info({ webhookId: webhook.id }, err.message);
@@ -213,11 +237,47 @@ export async function ingestWebhook({
     headers[key] = value;
   });
 
-  if (body) {
+  type Extracted = { title: string | null; message: string; priority: number | null; tags: string[] };
+  // Extraction and filters for every item run before anything is stored, so only the
+  // database can still fail between two items of a batch.
+  const prepare = (extracted: Extracted, payload: Record<string, unknown> | null, payloadJson?: string) => ({
+    ...extracted,
+    payload,
+    payloadJson,
+    channelIds: webhook.channels
+      .filter(
+        (wc) =>
+          wc.enabled &&
+          wc.channel.enabled &&
+          evaluateFilter({ ...extracted, payload }, wc.filter as FilterDefinition | null)
+      )
+      .map((wc) => wc.channelId),
+  });
+  const store = async (item: ReturnType<typeof prepare>): Promise<string> => {
+    const { messageId } = await persistMessageAndEnqueueDeliveries({
+      webhookId: webhook.id,
+      ...item,
+      headers: pickForwardHeaders(headers),
+      trace,
+    });
+    logger.info(
+      { messageId, deliveryCount: item.channelIds.length },
+      "Webhook processed",
+    );
+    return messageId;
+  };
+
+  if (!bodies) {
+    const messageId = await store(prepare(extractFromText(rawBody.toWellFormed(), req.headers), null));
+    return NextResponse.json({ messageId }, { status: 201 });
+  }
+
+  const items = bodies.map((body, i) => {
     const extracted = extractFromPayload({
       body,
       headers,
       mode: webhook.extractMode,
+      source: webhook.extractSource,
       templates: {
         titleTemplate: webhook.titleTemplate,
         messageTemplate: webhook.messageTemplate,
@@ -226,50 +286,22 @@ export async function ingestWebhook({
       },
       fallback: isSlackPayload(body) ? normalizeSlackPayload(body) : undefined,
     });
-    title = extracted.title;
-    messageText = extracted.message;
-    priority = extracted.priority;
-    tags = extracted.tags;
-    payload = body;
-    payloadJson =
-      bodyChanged || SUSPECT_NUMBER.test(rawBody) || SUSPECT_ESCAPE.test(rawBody)
+    // Reuse the raw request text for the jsonb insert instead of re-serializing
+    // the parsed object. Only safe when the payload is exactly JSON.parse(rawBody)
+    // (a single plain object, not a batch item) that sanitizeParsedBody left
+    // untouched and that has no suspect number literals or escapes.
+    const payloadJson =
+      batch || changed[i] || SUSPECT_NUMBER.test(rawBody) || SUSPECT_ESCAPE.test(rawBody)
         ? JSON.stringify(body)
         : rawBody;
-  } else {
-    const extracted = extractFromText(rawBody.toWellFormed(), req.headers);
-    title = extracted.title;
-    messageText = extracted.message;
-    priority = extracted.priority;
-    tags = extracted.tags;
-    payload = null;
-  }
-
-  const filterMessage = { title, message: messageText, priority, tags, payload };
-
-  const enabledChannels = webhook.channels.filter(
-    (wc) =>
-      wc.enabled &&
-      wc.channel.enabled &&
-      evaluateFilter(filterMessage, wc.filter as FilterDefinition | null)
-  );
-
-  const { messageId } = await persistMessageAndEnqueueDeliveries({
-    webhookId: webhook.id,
-    title,
-    message: messageText,
-    priority,
-    tags,
-    payload,
-    payloadJson,
-    headers: pickForwardHeaders(headers),
-    channelIds: enabledChannels.map((wc) => wc.channelId),
-    trace,
+    return prepare(extracted, body, payloadJson);
   });
 
-  logger.info(
-    { messageId, deliveryCount: enabledChannels.length },
-    "Webhook processed",
-  );
+  // ponytail: items are stored one after another, not in one transaction. A database error
+  // mid-batch answers 500 with the earlier items stored, so a sender's retry repeats them.
+  // One statement for the whole batch (unnest in delivery.ts) if that ever matters.
+  const messageIds: string[] = [];
+  for (const item of items) messageIds.push(await store(item));
 
-  return NextResponse.json({ messageId }, { status: 201 });
+  return NextResponse.json(batch ? { messageIds } : { messageId: messageIds[0] }, { status: 201 });
 }

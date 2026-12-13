@@ -49,6 +49,26 @@ export function lookup<T>(map: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
+/**
+ * Exact base units to a decimal string by string shifting, never floats:
+ * ("27654", 8) -> "0.00027654". `raw` is an optionally signed digit string or a safe
+ * integer, `decimals` an integer 0..36 or its digit string. Null for anything else.
+ */
+export function fromBaseUnits(raw: unknown, decimals: unknown): string | null {
+  const digits = typeof raw === "number" && Number.isSafeInteger(raw) ? String(raw) : raw;
+  const places = typeof decimals === "string" && /^\d{1,2}$/.test(decimals) ? Number(decimals) : decimals;
+  if (typeof digits !== "string" || typeof places !== "number" || !Number.isInteger(places) || places < 0 || places > 36) {
+    return null;
+  }
+  const match = /^([-+]?)(\d+)$/.exec(digits);
+  if (!match) return null;
+  const padded = match[2].padStart(places + 1, "0");
+  const whole = padded.slice(0, padded.length - places).replace(/^0+(?=\d)/, "");
+  const fraction = padded.slice(padded.length - places).replace(/0+$/, "");
+  const sign = match[1] === "-" && (whole !== "0" || fraction) ? "-" : "";
+  return `${sign}${whole}${fraction ? `.${fraction}` : ""}`;
+}
+
 export function tags(...values: string[]): string[] {
   return [...new Set(values.filter(Boolean))];
 }

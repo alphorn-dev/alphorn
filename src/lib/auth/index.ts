@@ -53,8 +53,10 @@ if (process.env.NODE_ENV === "production") {
     logger.warn({ component: "auth" }, "BETTER_AUTH_URL is not set: verification, reset and invitation links cannot be built");
   }
   const smtpVars = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"];
-  const missing = smtpVars.filter((name) => !process.env[name]);
-  if (missing.length > 0 && missing.length < smtpVars.length) {
+  // USER and PASS are optional, but only as a pair.
+  const required = process.env.SMTP_USER || process.env.SMTP_PASS ? smtpVars : ["SMTP_HOST", "SMTP_PORT", "SMTP_FROM"];
+  const missing = required.filter((name) => !process.env[name]);
+  if (smtpVars.some((name) => process.env[name]) && missing.length > 0) {
     logger.warn(
       { component: "mailer", missing: missing.join(",") },
       "SMTP is only partly configured, so no email is sent and users sign up unverified",

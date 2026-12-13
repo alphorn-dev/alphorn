@@ -184,6 +184,11 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
       }
       throw parseErr;
     }
+    // Exhaust `attempts` before the request goes out: whatever happens from here on (a crash,
+    // a failed status write), neither pg-boss nor the sweep sends this delivery again.
+    if (handler.atMostOnce) {
+      await prisma.delivery.update({ where: { id: delivery.id }, data: { attempts: MAX_RETRIES } });
+    }
     await handler.send(config, notification, {
       channelId: delivery.channelId,
       channelPublicId: delivery.channel.publicId,

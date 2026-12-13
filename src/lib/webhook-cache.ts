@@ -14,6 +14,7 @@ export interface CachedWebhook {
   requireAuth: boolean;
   enabled: boolean;
   extractMode: ExtractMode;
+  extractSource: string | null;
   titleTemplate: string | null;
   messageTemplate: string | null;
   tagsTemplate: string | null;
@@ -249,6 +250,7 @@ async function fetchWebhook(publicId: string): Promise<CachedWebhook | null> {
     enabled: row.enabled,
     // Only written through the Zod-validated webhook actions.
     extractMode: row.extractMode as ExtractMode,
+    extractSource: row.extractSource,
     titleTemplate: row.titleTemplate,
     messageTemplate: row.messageTemplate,
     tagsTemplate: row.tagsTemplate,

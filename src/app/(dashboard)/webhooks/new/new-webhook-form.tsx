@@ -45,6 +45,7 @@ export default function NewWebhookForm({
   const [selectedChannels, setSelectedChannels] = useState<ChannelSelection[]>([]);
   const [requireAuth, setRequireAuth] = useState(false);
   const [extractMode, setExtractMode] = useState<ExtractMode>("auto");
+  const [extractSource, setExtractSource] = useState<string | null>(null);
   const [templates, setTemplates] = useState<MessageTemplates>(EMPTY_TEMPLATES);
   const [saving, setSaving] = useState(false);
   // Set once the webhook is created; holds the one-time plaintext key to reveal.
@@ -74,6 +75,7 @@ export default function NewWebhookForm({
           selectedChannels.map((s) => [s.channelId, s.filter])
         ),
         extractMode,
+        extractSource,
         titleTemplate: templates.titleTemplate || null,
         messageTemplate: templates.messageTemplate || null,
         tagsTemplate: templates.tagsTemplate || null,
@@ -211,11 +213,13 @@ export default function NewWebhookForm({
         <div className="rounded-md border p-4">
           <MessageFormatFields
             mode={extractMode}
+            source={extractSource}
             templates={templates}
             onChange={(mode, next) => {
               setExtractMode(mode);
               setTemplates(next);
             }}
+            onSourceChange={setExtractSource}
             disabled={saving}
           />
         </div>

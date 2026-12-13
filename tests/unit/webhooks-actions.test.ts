@@ -96,6 +96,51 @@ describe("webhook actions reject non-string ids", () => {
   });
 });
 
+describe("extractSource", () => {
+  const stored = () => (mocks.webhook.update.mock.calls[0][0] as { data: { extractSource: unknown } }).data.extractSource;
+
+  it("stores a known source in auto mode", async () => {
+    expect((await updateWebhook("wh_own", { ...updateData, extractSource: "claude-code" })).ok).toBe(true);
+    expect(stored()).toBe("claude-code");
+  });
+
+  it("clears it outside auto mode and when not given", async () => {
+    await updateWebhook("wh_own", { ...updateData, extractMode: "none", extractSource: "github" });
+    expect(stored()).toBeNull();
+    mocks.webhook.update.mockClear();
+    await updateWebhook("wh_own", updateData);
+    expect(stored()).toBeNull();
+  });
+
+  it("stores it on create in auto mode only", async () => {
+    const inTransaction = async (run: unknown) => (run as (tx: typeof mocks) => unknown)(mocks);
+    const created = () => (mocks.webhook.create.mock.calls.at(-1)![0] as { data: { extractSource: unknown } }).data.extractSource;
+
+    mocks.$transaction.mockImplementationOnce(inTransaction);
+    mocks.webhook.create.mockResolvedValueOnce({ id: "wh_new", publicId: "pub" });
+    expect((await createWebhook({ name: "w", channelIds: [], extractSource: "helius" })).ok).toBe(true);
+    expect(created()).toBe("helius");
+
+    mocks.$transaction.mockImplementationOnce(inTransaction);
+    mocks.webhook.create.mockResolvedValueOnce({ id: "wh_new", publicId: "pub" });
+    await createWebhook({ name: "w", channelIds: [], extractMode: "none", extractSource: "helius" });
+    expect(created()).toBeNull();
+  });
+
+  it("reads a source that no longer exists as automatic detection", async () => {
+    mocks.webhook.findFirst.mockResolvedValue({ id: "wh_own", extractSource: "removed-source" });
+    expect((await getWebhookById("wh_own"))?.extractSource).toBeNull();
+    mocks.webhook.findFirst.mockResolvedValue({ id: "wh_own", extractSource: "github" });
+    expect((await getWebhookById("wh_own"))?.extractSource).toBe("github");
+  });
+
+  it("rejects an unknown source", async () => {
+    expect((await updateWebhook("wh_own", { ...updateData, extractSource: "nope" })).ok).toBe(false);
+    expect((await createWebhook({ name: "w", channelIds: [], extractSource: "agent-hooks" })).ok).toBe(false);
+    for (const write of writes) expect(write).not.toHaveBeenCalled();
+  });
+});
+
 describe("updateWebhookChannels", () => {
   it("scopes the link delete to the looked-up webhook and the caller's project", async () => {
     const result = await updateWebhookChannels("wh_own", { channelIds: [] });

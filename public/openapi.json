@@ -27,7 +27,7 @@
         "operationId": "sendNotification",
         "tags": ["Notifications"],
         "summary": "Send a notification",
-        "description": "Accepts a notification and queues it for delivery to every enabled channel of the webhook whose filter matches. The response returns as soon as the notification is stored; it does not wait for delivery.\n\nThe body can be a JSON object (any fields; `title`, `message`, `priority`, and `tags` are recognized, others are guessed from common field names or mapped with webhook templates), a Slack-compatible payload, or plain text. A body starting with `{` is parsed as JSON even without a JSON `Content-Type`.\n\nChecks run in this order and the first failure decides the response: 404, 401, 403, 508, 429, 413, 400.",
+        "description": "Accepts a notification and queues it for delivery to every enabled channel of the webhook whose filter matches. The response returns as soon as the notification is stored; it does not wait for delivery.\n\nThe body can be a JSON object (any fields; `title`, `message`, `priority`, and `tags` are recognized, others are guessed from common field names or mapped with webhook templates), a Slack-compatible payload, or plain text. A body starting with `{`, or an array of up to 20 objects starting with `[`, is parsed as JSON even without a JSON `Content-Type`.\n\nA JSON array of objects is a batch: each item becomes a notification of its own (at most 20 items per request, each counting against the message quota), and the response lists their ids as `messageIds`. If one item is invalid, the whole request is rejected and nothing is stored.\n\nChecks run in this order and the first failure decides the response: 404, 401, 403, 508, 429, 413, 400.",
         "security": [{ "bearerAuth": [] }, {}],
         "parameters": [
           {
@@ -63,7 +63,12 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/Notification" },
+              "schema": {
+                "oneOf": [
+                  { "$ref": "#/components/schemas/Notification" },
+                  { "type": "array", "maxItems": 20, "items": { "$ref": "#/components/schemas/Notification" }, "description": "A batch: one notification per item." }
+                ]
+              },
               "examples": {
                 "agent": {
                   "summary": "AI agent needs input",
@@ -88,9 +93,18 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": ["messageId"],
-                  "properties": { "messageId": { "type": "string", "description": "ID of the stored message." } }
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["messageId"],
+                      "properties": { "messageId": { "type": "string", "description": "ID of the stored message." } }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["messageIds"],
+                      "properties": { "messageIds": { "type": "array", "items": { "type": "string" }, "description": "IDs of the stored messages, in the order of the array body. Empty for an empty array." } }
+                    }
+                  ]
                 },
                 "example": { "messageId": "0199b2f4-3c1e-7a8d-9f20-5d4c3b2a1e0f" }
               }
@@ -177,12 +191,12 @@
       "Error": {
         "type": "object",
         "required": ["error"],
-        "properties": { "error": { "type": "string" } }
+        "properties": { "error": { "type": "string" }, "limit": { "type": "integer", "description": "Only when a limit was exceeded: the limit that applies." } }
       }
     },
     "responses": {
       "InvalidBody": {
-        "description": "The Content-Type declares JSON but the body is not valid JSON, or not a JSON object; or a JSON body is nested deeper than 64 levels or contains a number out of range.",
+        "description": "The Content-Type declares JSON but the body is not valid JSON, or neither a JSON object nor an array of objects; or a JSON array has more than 20 items (the body then also carries `limit`); or a JSON body is nested deeper than 64 levels or contains a number out of range.",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Invalid JSON body" } } }
       },
       "Unauthorized": {
@@ -209,7 +223,7 @@
         }
       },
       "QuotaExceeded": {
-        "description": "Monthly message quota exceeded (hosted plans only). Do not retry until the quota resets. With the Pulseward security SDK in enforce mode, also: too many invalid API keys from this IP; then a `Retry-After` header says when to retry.",
+        "description": "Monthly message quota exceeded (hosted plans only), or a batch has more items than the quota has left. Do not retry until the quota resets. With the Pulseward security SDK in enforce mode, also: too many invalid API keys from this IP; then a `Retry-After` header says when to retry.",
         "content": {
           "application/json": {
             "schema": {

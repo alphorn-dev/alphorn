@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { MAX_DELIVERY_AGE_MS, MAX_RETRIES } from "./deliver";
+import { getChannel } from "@/channels/registry";
 import { logger as rootLogger } from "@/lib/logger";
 import { heartbeat } from "@/lib/heartbeat";
 
@@ -23,6 +24,7 @@ const REENQUEUED_NOTE = "Re-enqueued by sweep";
 const claimSelect = {
   id: true,
   createdAt: true,
+  channel: { select: { type: true } },
   message: { select: { webhook: { select: { publicId: true } } } },
 } as const;
 
@@ -141,7 +143,9 @@ async function reenqueueOrphanedDeliveries() {
  * A worker crash mid-send leaves rows PROCESSING forever - the pg-boss retry
  * sees them as not claimable and gives up. After 10 minutes no live job can
  * still hold the row: mark it FAILED and re-enqueue it, unless it is past the
- * 24h retry window, in which case it stays FAILED without re-enqueue.
+ * 24h retry window, in which case it stays FAILED without re-enqueue. An
+ * at-most-once channel may already have acted on the request, so its rows also
+ * stay FAILED (deliver.ts exhausted their attempts before sending).
  */
 async function recoverStuckProcessing() {
   const stuckThreshold = new Date(Date.now() - PROCESSING_STUCK_MS);
@@ -153,7 +157,9 @@ async function recoverStuckProcessing() {
   );
   if (stuck.length === 0) return;
 
-  const retryable = stuck.filter((d) => d.createdAt >= maxAgeThreshold);
+  const retryable = stuck.filter(
+    (d) => d.createdAt >= maxAgeThreshold && !getChannel(d.channel.type)?.atMostOnce,
+  );
   if (retryable.length > 0) await enqueue(retryable);
 
   logger.warn({ count: stuck.length, reenqueued: retryable.length }, "Recovered stuck PROCESSING deliveries");

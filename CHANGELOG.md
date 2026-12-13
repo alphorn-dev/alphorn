@@ -4,6 +4,20 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+
+- **System email without SMTP credentials**: `SMTP_USER` and `SMTP_PASS` are now optional (set both or neither). Without them, Alphorn sends verification, reset and invitation emails unauthenticated and uses TLS only if the server offers it, so a local mail catcher such as Mailpit or an internal relay works without a certificate. With credentials set, TLS stays required. The SMTP channel still requires credentials.
+- **Choose the source of a webhook**: in the `Auto-detect` message format you can now pick the sender (for example GitHub, Stripe or Claude Code) instead of relying on detection. Use it when two senders look alike or detection picks the wrong one; payloads that are not from the chosen sender still use the generic detection. The default stays automatic detection.
+- **Two channels that hand an alert to an AI agent**: `Claude Code Task` starts a Claude Code scheduled task with the alert as input, and `GitHub Issue` creates an issue, optionally assigned to GitHub Copilot. Alphorn sends each alert to these channels at most once: a failed, timed-out or rate-limited delivery is not retried, not even after a worker crash, because a second attempt could start a second agent run or a duplicate issue. A manual resend sends it again. Link them with a strict filter and treat alert text as untrusted input for the agent.
+- **AI sources are recognized**: OpenAI API webhooks (batch, fine-tuning, eval, response, health and safety events), Claude Platform webhooks (sessions, deployments, vault credentials), Gemini API webhooks, Cursor Cloud Agents (Grok Build), Perplexity Monitors, Braintrust alerts and the hook payloads of Claude Code, Codex and Gemini CLI get a proper title, priority and tags in `auto` extract mode. A Claude Code hook of type `http` can post straight to a webhook URL; choose the agent as the webhook's source to have it named reliably.
+- **A JSON array is accepted as a batch**: a webhook body that is an array of objects creates one notification per item (at most 20 per request), each with its own title, filters and deliveries, and each counting against the message quota (a batch that does not fit into what is left of it is rejected with `429`). The response then lists the ids as `messageIds`; a single object still answers with `messageId`. A declared JSON array used to be rejected with `400`, and one sent without a JSON content type (`curl -d`) used to be stored as text. If one item is invalid, the whole request is rejected.
+- **Web3 sources are recognized**: Moralis Streams (EVM, Bitcoin and Solana), Tenderly alerts, Safe (multisig transactions, owner and threshold changes), thirdweb (Bridge, onramp and Engine v2), Coinbase CDP, Helius (Solana, enhanced and raw webhooks; each transaction of a delivery becomes a notification of its own) and BTCPay Server.
+
+### Fixed
+
+- **OpenAI and Perplexity webhooks are no longer shown as Stripe events**: both send an `object: "event"` envelope, which the Stripe detection claimed when no Stripe signature header was present. The same holds for any other service that uses this envelope.
+- **Alchemy webhooks for Bitcoin, Dogecoin and Stellar are readable**: Address Activity on these networks came out with an empty amount and transaction; they now show direction, amount and address, and a reorged Bitcoin or Dogecoin transaction is marked with priority 4.
+
 ## [2.0.0] - 2026-12-13
 
 ### Before you upgrade
@@ -11,7 +25,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 This release has changes that can break an existing setup. Check these first; details are in the sections below.
 
 - **Node.js 24 is the minimum** if you run Alphorn outside Docker.
-- **SMTP with a username or password requires TLS** (port 465, or STARTTLS on 587). A plaintext-only server on port 25 or 2525 stops sending.
+- **SMTP requires TLS**: implicit TLS on port 465, STARTTLS on every other port. A server without TLS (e.g. port 25, 2525 or a local test server on 1025) stops sending.
 - **Microsoft 365 work accounts need the `email` and `xms_edov` ID-token claims** in your app registration for new sign-ups and account linking. Accounts that are already linked keep working.
 - **Log lines use level names and ISO timestamps**: filters on the numeric `level` need to switch to `"info"`, `"error"` and so on.
 - **`/api/health` no longer returns a `message` field** when the database is unreachable: the answer is `503` with `{"status": "error", "version": "..."}`. A monitor that matches the text `database unreachable` needs to check the status code or `status` instead.
@@ -68,7 +82,7 @@ This release has changes that can break an existing setup. Check these first; de
 - **Clear message for blocked accounts**: a user blocked in Pulseward now sees "Sign-in is not allowed for this account" on the sign-in page instead of a misleading "Too many attempts". Social and OIDC sign-ins that fail (a blocked account, or sign-ups disabled) return to the sign-in page with that message instead of showing a bare error.
 - **Pulseward account actions take effect** (with the security SDK configured): a blocked account is signed out on its next request and cannot sign in again with any method (password, passkey, social, OIDC), and "Require new sign-in" ends the account's current sessions once.
 - **Webhook, channel and project actions are strictly scoped to your project**: every request argument is validated before use. A malformed request could previously remove the channel links of webhooks in other projects.
-- **SMTP never sends credentials without TLS**: with a username or password set, Alphorn now requires TLS (implicit on 465, STARTTLS otherwise) for both system mail and the SMTP channel. If you authenticate against a plaintext-only server on port 25 or 2525, sends fail until you enable STARTTLS or move to 465 or 587.
+- **SMTP never sends credentials without TLS**: system mail and the SMTP channel always authenticate, so Alphorn now requires TLS for both (implicit on 465, STARTTLS on any other port). A plaintext-only server, including a local test mail server, fails until it offers STARTTLS or implicit TLS on 465. A self-signed certificate must be trusted by Node, e.g. via `NODE_EXTRA_CA_CERTS`.
 - **Sentry no longer receives request bodies, headers, cookies, query strings or client IP addresses**: the Sentry SDK collects these by default, and with tracing on that could include webhook payloads and sign-in passwords. Collection is switched off and anything that still arrives is stripped. Invite, password-reset and OAuth tokens are also redacted from the request path in server error reports.
 - **Outgoing requests to your channel URLs no longer carry Sentry trace headers** (environment, release, public key). With OpenTelemetry enabled, set `OTEL_PROPAGATORS=none` to stop `traceparent` headers as well.
 - **Microsoft sign-in requires a verified email**: a Microsoft account can only sign up, or sign in to an existing account with the same email, when Microsoft vouches for its email address, so nobody can claim someone else's address through their own Microsoft tenant. Personal Microsoft accounts work as before. For work accounts (Microsoft 365) add the optional ID-token claims `email` and `xms_edov` to the app registration; without `xms_edov` those users see "email address is not verified". Accounts already linked to Microsoft keep working.

@@ -12,7 +12,8 @@ function getSmtpConfig() {
 
 export function isMailerConfigured(): boolean {
   const { host, port, user, pass, from } = getSmtpConfig();
-  return !!(host && port && user && pass && from);
+  // Credentials are optional (local mail catchers, internal relays), but only as a pair.
+  return !!(host && port && from) && !user === !pass;
 }
 
 let transporter: Transporter | null = null;
@@ -29,17 +30,14 @@ function getTransporter(): Transporter {
       port,
       secure: port === 465,
       // Refuse to send credentials if a man-in-the-middle strips the
-      // STARTTLS offer. Unauthenticated relays (e.g. port 25) stay opportunistic.
-      requireTLS: port !== 465 && (port === 587 || Boolean(user || pass)),
+      // STARTTLS offer. Without credentials TLS stays opportunistic.
+      requireTLS: port !== 465 && Boolean(user),
       // Fail fast like the SMTP channel: nodemailer's defaults (up to 10 min)
       // would hang sign-up, password reset and invites.
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 30_000,
-      auth: {
-        user,
-        pass,
-      },
+      auth: user ? { user, pass } : undefined,
     });
   }
   return transporter;

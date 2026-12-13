@@ -45,6 +45,12 @@ function stripe(body: Body): AutoResult {
 export const stripeSource: AutoSource = {
   id: "stripe",
   detect: (body, headers) =>
-    Boolean(headers["stripe-signature"]) || (body.object === "event" && str(body, "type") !== ""),
+    Boolean(headers["stripe-signature"]) ||
+    // Every Stripe event carries the resource as data.object; OpenAI and Perplexity also send
+    // `object: "event"` envelopes, but without it.
+    (body.object === "event" &&
+      str(body, "type") !== "" &&
+      typeof resolvePath(body, "data.object") === "object" &&
+      resolvePath(body, "data.object") !== null),
   extract: (body) => stripe(body),
 };

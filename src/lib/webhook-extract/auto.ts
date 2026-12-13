@@ -5,16 +5,25 @@
  * Each source lives in ./sources/<name>.ts and is registered in ./sources/index.ts.
  */
 
-import { SOURCES } from "./sources";
+import { SOURCES, sourceById } from "./sources";
 import type { AutoResult, Body } from "./sources/util";
 
 export type { AutoResult };
 
-/** `headers` keys must be lowercase (as produced by `Headers.forEach`). */
+/**
+ * `headers` keys must be lowercase (as produced by `Headers.forEach`).
+ * `sourceId` is the sender chosen on the webhook: only that source is asked, so detection
+ * order and overlapping payload shapes no longer matter. An id this version does not know
+ * (a removed source) falls back to detection.
+ */
 export function extractAuto(
   body: Body,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  sourceId?: string | null
 ): AutoResult | null {
-  const source = SOURCES.find((s) => s.detect(body, headers));
+  const chosen = sourceId ? sourceById(sourceId) : undefined;
+  const source = chosen
+    ? chosen.detect(body, headers) && chosen
+    : SOURCES.find((s) => s.detect(body, headers));
   return source ? source.extract(body, headers) : null;
 }
