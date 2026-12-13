@@ -11,16 +11,19 @@ import { decryptJson } from "@/lib/crypto/secrets";
 
 export const MAX_RETRIES = 5;
 
-// Conservative per-channel-type send caps (deliveries per minute), keyed by
+// Conservative per-channel-type send caps (deliveries per window), keyed by
 // channel registry type. Channels not listed are unthrottled. Enforced via the
 // shared Postgres RateLimit table (per channelId) so the cap holds across
 // worker instances. A throttled delivery is rescheduled without consuming a
-// retry, it does not fail. Fixed per-minute window with global defaults;
-// make it per-channel configurable if users need to tune it.
-export const CHANNEL_RATE_LIMITS_PER_MIN: Record<string, number> = {
-  slack: 60, // Slack incoming webhooks ~1 msg/s
-  telegram: 20, // Telegram ~20 msg/min per group
-  discord: 50, // Discord webhooks ~5/s, kept conservative
+// retry, it does not fail. Fixed window with global defaults; make it
+// per-channel configurable if users need to tune it.
+export const CHANNEL_RATE_LIMITS: Record<string, { limit: number; windowMs: number }> = {
+  slack: { limit: 60, windowMs: 60_000 }, // Slack incoming webhooks ~1 msg/s
+  telegram: { limit: 20, windowMs: 60_000 }, // Telegram ~20 msg/min per group
+  discord: { limit: 50, windowMs: 60_000 }, // Discord webhooks ~5/s, kept conservative
+  // Google Chat: 1 msg/s per space, a burst within the second gets 429.
+  // ponytail: keyed per channel, two channels posting to the same space can still exceed it.
+  "google-chat": { limit: 1, windowMs: 1_000 },
 };
 
 export { MAX_DELIVERY_AGE_MS, isWithinRetryWindow } from "./retry-window";
@@ -118,10 +121,10 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
   // (back to PENDING, undo the attempt increment) and reschedule with a delay,
   // so throttling never counts as a failed retry. enforceRateLimit only
   // increments its counter on the allowed branch, so throttled ticks are free.
-  const rateLimit = CHANNEL_RATE_LIMITS_PER_MIN[delivery.channel.type];
+  const rateLimit = CHANNEL_RATE_LIMITS[delivery.channel.type];
   if (rateLimit) {
     try {
-      await enforceRateLimit(`channel-send:${delivery.channelId}`, rateLimit, 60_000);
+      await enforceRateLimit(`channel-send:${delivery.channelId}`, rateLimit.limit, rateLimit.windowMs);
     } catch (err) {
       if (err instanceof RateLimitError) {
         await prisma.delivery.update({
