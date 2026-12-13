@@ -29,6 +29,7 @@ interface WebhookData {
   enabled: boolean;
   requireAuth: boolean;
   extractMode: string;
+  extractSource: string | null;
   channels: { channelId: string; filter: unknown }[];
   titleTemplate: string | null;
   messageTemplate: string | null;
@@ -61,6 +62,7 @@ export default function EditWebhookForm({
     // Only written through the Zod-validated webhook actions.
     webhook.extractMode as ExtractMode
   );
+  const [extractSource, setExtractSource] = useState(webhook.extractSource);
   const [templates, setTemplates] = useState<MessageTemplates>({
     titleTemplate: webhook.titleTemplate ?? "",
     messageTemplate: webhook.messageTemplate ?? "",
@@ -95,6 +97,7 @@ export default function EditWebhookForm({
           selectedChannels.map((s) => [s.channelId, s.filter])
         ),
         extractMode,
+        extractSource,
         titleTemplate: templates.titleTemplate || null,
         messageTemplate: templates.messageTemplate || null,
         tagsTemplate: templates.tagsTemplate || null,
@@ -189,11 +192,13 @@ export default function EditWebhookForm({
         <div className="rounded-md border p-4">
           <MessageFormatFields
             mode={extractMode}
+            source={extractSource}
             templates={templates}
             onChange={(mode, next) => {
               setExtractMode(mode);
               setTemplates(next);
             }}
+            onSourceChange={setExtractSource}
             disabled={saving}
           />
         </div>

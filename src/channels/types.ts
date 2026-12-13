@@ -52,6 +52,11 @@ export interface ChannelHandler<TConfig = unknown> {
   configSchema: z.ZodType<TConfig>;
   configFields: ConfigField[];
   oauth?: OAuthConfig;
+  /**
+   * The send starts work that can't be undone (an agent run, an issue). The worker then never
+   * sends a delivery a second time on its own, not even after a crash mid-send.
+   */
+  atMostOnce?: true;
   send(config: TConfig, notification: Notification, context: DeliveryContext): Promise<void>;
   test?(config: TConfig): Promise<void>;
 }

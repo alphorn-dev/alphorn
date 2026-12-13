@@ -29,7 +29,13 @@ export function setTestChannelBehavior(next: Behavior): void {
 
 export function resetTestChannel(): void {
   behavior = { kind: "success" };
+  delete handler.atMostOnce;
   calls.length = 0;
+}
+
+/** Marks the test channel at-most-once until the next resetTestChannel(). */
+export function setTestChannelAtMostOnce(): void {
+  handler.atMostOnce = true;
 }
 
 export function testChannelCalls(): ReadonlyArray<Call> {

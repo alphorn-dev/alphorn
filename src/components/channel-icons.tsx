@@ -1,5 +1,5 @@
 import type { SVGProps } from "react";
-import { Forward } from "lucide-react";
+import { Bot, CircleDot, Forward } from "lucide-react";
 import { getChannelMeta } from "@/channels/meta";
 
 type IconProps = SVGProps<SVGSVGElement>;
@@ -303,6 +303,8 @@ const iconMap: Record<string, React.FC<IconProps>> = {
   sendgrid: SendGrid,
   mailgun: Mailgun,
   vonage: Vonage,
+  "claude-code-task": Bot,
+  "github-issue": CircleDot,
 };
 
 interface ChannelIconProps extends IconProps {

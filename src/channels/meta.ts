@@ -21,6 +21,8 @@ import { meta as opsgenie } from "./opsgenie.meta";
 import { meta as sendgrid } from "./sendgrid.meta";
 import { meta as mailgun } from "./mailgun.meta";
 import { meta as vonageSms } from "./vonage-sms.meta";
+import { meta as claudeCodeTask } from "./claude-code-task.meta";
+import { meta as githubIssue } from "./github-issue.meta";
 
 export type { ChannelMeta };
 
@@ -55,6 +57,8 @@ const channelMeta: ChannelMeta[] = [
   sendgrid,
   mailgun,
   vonageSms,
+  claudeCodeTask,
+  githubIssue,
 ];
 
 export function getAllChannelMeta(): ChannelMeta[] {

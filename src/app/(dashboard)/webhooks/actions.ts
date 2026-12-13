@@ -19,6 +19,7 @@ import type { FilterDefinition } from "@/lib/filter/schema";
 import { z } from "zod";
 import { descriptionSchema, idSchema, resourceNameSchema } from "@/lib/schemas";
 import { EXTRACT_MODES, type ExtractMode } from "@/lib/webhook-extract/mode";
+import { SOURCE_IDS } from "@/lib/webhook-extract/sources/meta";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 
 const templateStringSchema = z
@@ -29,6 +30,7 @@ const templateStringSchema = z
 
 const webhookTemplatesSchema = z.object({
   extractMode: z.enum(EXTRACT_MODES),
+  extractSource: z.enum(SOURCE_IDS).nullable(),
   titleTemplate: templateStringSchema,
   messageTemplate: templateStringSchema,
   tagsTemplate: templateStringSchema,
@@ -41,11 +43,16 @@ const channelLinksSchema = z.object({
   channelFilters: z.record(idSchema, FilterDefinitionSchema.nullable()).optional(),
 });
 
+// A chosen source only means something in "auto" mode.
+const sourceFor = (mode: ExtractMode, source: string | null | undefined) =>
+  mode === "auto" ? (source ?? null) : null;
+
 const webhookMetaSchema = z.object({ name: resourceNameSchema, description: descriptionSchema });
 
 const webhookInputSchema = webhookMetaSchema.extend(channelLinksSchema.shape).extend({
   requireAuth: z.boolean().optional(),
   extractMode: z.enum(EXTRACT_MODES).optional(),
+  extractSource: z.string().nullable().optional(),
   titleTemplate: templateStringSchema,
   messageTemplate: templateStringSchema,
   tagsTemplate: templateStringSchema,
@@ -114,7 +121,7 @@ export async function getWebhookById(rawId: string) {
 
   // apiKeyPrefix is safe to display; apiKeyHash and channel configs are not
   // shipped to the client (the detail page is visible to any org member).
-  return prisma.webhook.findFirst({
+  const webhook = await prisma.webhook.findFirst({
     where: { id, organizationId: orgId, deletedAt: null },
     select: {
       id: true,
@@ -125,6 +132,7 @@ export async function getWebhookById(rawId: string) {
       apiKeyPrefix: true,
       publicId: true,
       extractMode: true,
+      extractSource: true,
       titleTemplate: true,
       messageTemplate: true,
       tagsTemplate: true,
@@ -142,6 +150,14 @@ export async function getWebhookById(rawId: string) {
       },
     },
   });
+  // A source that a later version removed: back to detection, as the receiver treats it.
+  // Otherwise the edit form would send the stale id back and every save would be rejected.
+  return (
+    webhook && {
+      ...webhook,
+      extractSource: (SOURCE_IDS as readonly (string | null)[]).includes(webhook.extractSource) ? webhook.extractSource : null,
+    }
+  );
 }
 
 export async function createWebhook(data: {
@@ -151,6 +167,7 @@ export async function createWebhook(data: {
   channelIds: string[];
   channelFilters?: Record<string, FilterDefinition | null>;
   extractMode?: ExtractMode;
+  extractSource?: string | null;
   titleTemplate?: string | null;
   messageTemplate?: string | null;
   tagsTemplate?: string | null;
@@ -164,6 +181,7 @@ export async function createWebhook(data: {
 
     const templates = webhookTemplatesSchema.parse({
       extractMode: input.extractMode ?? "auto",
+      extractSource: sourceFor(input.extractMode ?? "auto", input.extractSource),
       titleTemplate: input.titleTemplate ?? null,
       messageTemplate: input.messageTemplate ?? null,
       tagsTemplate: input.tagsTemplate ?? null,
@@ -183,6 +201,7 @@ export async function createWebhook(data: {
           requireAuth: input.requireAuth ?? false,
           organizationId: orgId,
           extractMode: templates.extractMode,
+          extractSource: templates.extractSource,
           titleTemplate: templates.titleTemplate ?? null,
           messageTemplate: templates.messageTemplate ?? null,
           tagsTemplate: templates.tagsTemplate ?? null,
@@ -214,6 +233,7 @@ export async function updateWebhook(
     channelIds: string[];
     channelFilters?: Record<string, FilterDefinition | null>;
     extractMode: ExtractMode;
+    extractSource?: string | null;
     titleTemplate?: string | null;
     messageTemplate?: string | null;
     tagsTemplate?: string | null;
@@ -251,6 +271,7 @@ export async function updateWebhook(
 
     const templates = webhookTemplatesSchema.parse({
       extractMode: input.extractMode,
+      extractSource: sourceFor(input.extractMode, input.extractSource),
       titleTemplate: input.titleTemplate ?? null,
       messageTemplate: input.messageTemplate ?? null,
       tagsTemplate: input.tagsTemplate ?? null,
@@ -273,6 +294,7 @@ export async function updateWebhook(
           enabled: input.enabled,
           requireAuth: input.requireAuth,
           extractMode: templates.extractMode,
+          extractSource: templates.extractSource,
           titleTemplate: templates.titleTemplate ?? null,
           messageTemplate: templates.messageTemplate ?? null,
           tagsTemplate: templates.tagsTemplate ?? null,

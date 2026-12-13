@@ -437,6 +437,116 @@ describe("POST /n/:publicId - webhook receiver", () => {
     });
   });
 
+  describe("JSON array bodies", () => {
+    async function send(body: string, contentType = "application/json") {
+      let n = 0;
+      mocks.persistMessage.mockImplementation(async () => ({ messageId: `msg_${++n}` }));
+      mocks.getCachedWebhook.mockResolvedValue(
+        buildWebhook({ channels: [{ channelId: "ch_1", enabled: true, filter: null, channel: { id: "ch_1", enabled: true } }] })
+      );
+      const { POST } = await import("@/app/n/[publicId]/route");
+      return POST(
+        new NextRequest("https://notifex.test/n/public_1", {
+          method: "POST",
+          headers: { "content-type": contentType },
+          body,
+        }),
+        { params: Promise.resolve({ publicId: "public_1" }) }
+      );
+    }
+    const stored = () => mocks.persistMessage.mock.calls.map((c) => c[0]);
+
+    it("stores one message per item, each with its own payload, extraction and channels", async () => {
+      const res = await send('[{"title":"First","message":"a"},{"title":"Second","message":"b","n":1e2}]');
+      expect(res.status).toBe(201);
+      expect(await res.json()).toEqual({ messageIds: ["msg_1", "msg_2"] });
+      expect(stored().map((m) => m.title)).toEqual(["First", "Second"]);
+      expect(stored()[1].payload).toEqual({ title: "Second", message: "b", n: 100 });
+      // Never the raw request text: that is the whole array.
+      expect(JSON.parse(stored()[1].payloadJson)).toEqual({ title: "Second", message: "b", n: 100 });
+      expect(stored().map((m) => m.channelIds)).toEqual([["ch_1"], ["ch_1"]]);
+    });
+
+    it("hands each item of a Helius delivery to the Helius source", async () => {
+      const tx = (signature: string, description: string) => ({
+        signature, description, type: "TRANSFER", source: "SYSTEM_PROGRAM",
+        feePayer: "CKs1E69a2e9TmH4mKKLrXFF8kD3ZnwKjoEuXa6sz9WqX", slot: 1, accountData: [],
+      });
+      await send(JSON.stringify([tx("sigA", "A sent 1 SOL to B"), tx("sigB", "B sent 2 SOL to C")]));
+      expect(stored().map((m) => m.title)).toEqual(["A sent 1 SOL to B", "B sent 2 SOL to C"]);
+      expect(stored().every((m) => m.tags.includes("helius"))).toBe(true);
+    });
+
+    it("keeps answering a single object with messageId", async () => {
+      const res = await send('{"title":"One"}');
+      expect(await res.json()).toEqual({ messageId: "msg_1" });
+    });
+
+    it("accepts an array without a JSON content type (curl -d)", async () => {
+      const res = await send('[{"title":"First"}]', "application/x-www-form-urlencoded");
+      expect(await res.json()).toEqual({ messageIds: ["msg_1"] });
+    });
+
+    it("answers an empty array with no messages", async () => {
+      const res = await send("[]");
+      expect(res.status).toBe(201);
+      expect(await res.json()).toEqual({ messageIds: [] });
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+    });
+
+    it("rejects more than 20 items without storing any", async () => {
+      const res = await send(JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ title: `t${i}` }))));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "JSON array has more than 20 items", limit: 20 });
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+      expect((await send(JSON.stringify(Array.from({ length: 20 }, () => ({ title: "t" }))))).status).toBe(201);
+    });
+
+    it("rejects a declared array with an item that is not an object, and stores nothing", async () => {
+      for (const body of ['[{"title":"ok"},"text"]', "[1,2]", "[[]]", "[null]"]) {
+        const res = await send(body);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({ error: "JSON array items must be objects" });
+      }
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+    });
+
+    it("rejects the whole array when one item cannot be stored", async () => {
+      const deep = `${"[".repeat(70)}${"]".repeat(70)}`;
+      const res = await send(`[{"title":"ok"},{"deep":${deep}}]`);
+      expect(res.status).toBe(400);
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+    });
+
+    it("still rejects a declared JSON scalar", async () => {
+      const res = await send('"just a string"');
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "JSON body must be an object or an array of objects" });
+    });
+
+    it("extracts and filters every item before storing the first", async () => {
+      // An item whose filter evaluation throws must not leave the items before it stored.
+      mocks.evaluateFilter.mockImplementation((...args: unknown[]) => {
+        if ((args[0] as { title: string }).title === "boom") throw new Error("filter blew up");
+        return true;
+      });
+      await expect(send('[{"title":"ok"},{"title":"boom"}]')).rejects.toThrow("filter blew up");
+      expect(mocks.persistMessage).not.toHaveBeenCalled();
+    });
+
+    it("leaves undeclared text that only looks like an array as plain text", async () => {
+      const tooMany = JSON.stringify(Array.from({ length: 21 }, () => ({ title: "t" })));
+      for (const body of ["[ERROR] disk full on db-1", "[1,2,3]", '[{"a":1},2]', "[]", tooMany]) {
+        mocks.persistMessage.mockClear();
+        const res = await send(body, "text/plain");
+        expect(res.status).toBe(201);
+        expect(await res.json()).toEqual({ messageId: "msg_1" });
+        expect(stored()[0].payload).toBeNull();
+        expect(stored()[0].message).toBe(body);
+      }
+    });
+  });
+
   it("parses a JSON object body sent without a JSON content type (curl -d)", async () => {
     mocks.persistMessage.mockResolvedValue({ messageId: "msg_1" });
     mocks.getCachedWebhook.mockResolvedValue(buildWebhook({}));

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { handleDelivery } from "@/worker/deliver";
 import { createDeliveryFixture } from "../helpers/factories";
 import {
+  setTestChannelAtMostOnce,
   setTestChannelBehavior,
   testChannelCalls,
 } from "../helpers/test-channel";
@@ -51,6 +52,20 @@ describe("handleDelivery - worker integration", () => {
     } finally {
       delete process.env.ENCRYPTION_KEY;
     }
+  });
+
+  it("never retries an at-most-once channel: attempts are exhausted before the send", async () => {
+    const { deliveryId } = await createDeliveryFixture();
+    setTestChannelAtMostOnce();
+    setTestChannelBehavior({ kind: "transient", message: "gateway 502" });
+
+    // Resolves instead of throwing DeliveryRetryError, so pg-boss does not retry.
+    await handleDelivery({ deliveryId });
+
+    const row = await getDelivery(deliveryId);
+    expect(row.status).toBe("FAILED");
+    expect(row.attempts).toBe(MAX_RETRIES);
+    expect(testChannelCalls()).toHaveLength(1);
   });
 
   it("records FAILED and re-throws on a transient error when attempts remain", async () => {

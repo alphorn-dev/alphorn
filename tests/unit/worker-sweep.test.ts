@@ -63,11 +63,13 @@ describe("startSweep", () => {
   const claimSelect = {
     id: true,
     createdAt: true,
+    channel: { select: { type: true } },
     message: { select: { webhook: { select: { publicId: true } } } },
   };
-  const row = (id: string, createdAt = "2026-04-08T11:00:00Z") => ({
+  const row = (id: string, createdAt = "2026-04-08T11:00:00Z", type = "slack") => ({
     id,
     createdAt: new Date(createdAt),
+    channel: { type },
     message: { webhook: { publicId: `pub_${id}` } },
   });
 
@@ -142,6 +144,26 @@ describe("startSweep", () => {
       select: claimSelect,
     });
     expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "new", trace: ["pub_new"] } }]);
+    expect(insert).toHaveBeenCalledTimes(1);
+  });
+
+  it("never re-enqueues a stuck delivery of an at-most-once channel", async () => {
+    const { registerChannel } = await import("@/channels/registry");
+    registerChannel({ type: "once-only", atMostOnce: true } as unknown as Parameters<typeof registerChannel>[0]);
+    const insert = vi.fn().mockResolvedValue(undefined);
+    mocks.updateMany.mockResolvedValue({ count: 0 });
+    mocks.findMany
+      .mockResolvedValueOnce([]) // orphaned
+      .mockResolvedValueOnce([{ id: "agent" }, { id: "chat" }]) // stuck PROCESSING
+      .mockResolvedValueOnce([]); // lost FAILED
+    mocks.updateManyAndReturn.mockResolvedValueOnce([row("agent", undefined, "once-only"), row("chat")]);
+    mocks.getQueue.mockResolvedValue({ insert });
+
+    const { startSweep } = await import("@/worker/sweep");
+    startSweep();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "chat", trace: ["pub_chat"] } }]);
     expect(insert).toHaveBeenCalledTimes(1);
   });
 

@@ -1,9 +1,17 @@
+// Alchemy webhooks: https://www.alchemy.com/docs/reference/webhooks-overview
+// Envelope { webhookId: "wh_...", id, createdAt, type, event }, signed with X-Alchemy-Signature.
+// Types: ADDRESS_ACTIVITY (EVM, plus Bitcoin/Dogecoin/Stellar variants with their own
+// activity shapes), NFT_ACTIVITY, GRAPHQL (custom webhooks). Older types (mined/dropped
+// transaction) get the generic title.
+
 import {
+  fromBaseUnits,
   resolvePath,
   str,
   num,
   list,
   lines,
+  lookup,
   tags,
   MAX_LIST_ITEMS,
   type AutoSource,
@@ -11,11 +19,13 @@ import {
   type AutoResult,
 } from "./util";
 
-function shortHex(value: string): string {
+export function shortHex(value: string): string {
   return value.length > 12 ? `${value.slice(0, 6)}…${value.slice(-4)}` : value;
 }
 
 function tokenId(hex: string): string {
+  // BigInt parsing is quadratic in the length: a hostile million-digit id costs real CPU.
+  if (hex.length > 80) return shortHex(hex);
   try {
     return BigInt(hex).toString();
   } catch {
@@ -25,16 +35,33 @@ function tokenId(hex: string): string {
 }
 
 // "10000 USDC", "NFT #7915", or the contract address when no symbol is known.
+// Stellar activity sends `asset: { code }` and `value` as a decimal string.
 function alchemyAmount(a: unknown): string {
-  const asset = str(a, "asset") || shortHex(str(a, "rawContract.address") || str(a, "contractAddress"));
+  const asset =
+    str(a, "asset") || str(a, "asset.code") || shortHex(str(a, "rawContract.address") || str(a, "contractAddress"));
   const nftId = str(a, "erc721TokenId");
   if (nftId) return `${asset} #${tokenId(nftId)}`;
   const erc1155 = list(a, "erc1155Metadata");
   if (erc1155.length > 0) {
-    return `${asset} ${erc1155.map((m) => `#${tokenId(str(m, "tokenId"))}`).join(", ")}`;
+    const ids = erc1155.slice(0, MAX_LIST_ITEMS).map((m) => `#${tokenId(str(m, "tokenId"))}`);
+    if (erc1155.length > MAX_LIST_ITEMS) ids.push(`… and ${erc1155.length - MAX_LIST_ITEMS} more`);
+    return `${asset} ${ids.join(", ")}`;
   }
-  const value = num(a, "value");
-  return value !== null ? `${value} ${asset}` : asset;
+  const value = num(a, "value") ?? str(a, "value");
+  return value !== "" ? `${value} ${asset}` : asset;
+}
+
+// Bitcoin/Dogecoin activity amounts are integer strings in satoshi/koinu (8 decimals).
+const UTXO_SYMBOLS: Record<string, string> = { BITCOIN: "BTC", DOGECOIN: "DOGE" };
+const utxoSymbol = (network: string) => lookup(UTXO_SYMBOLS, network.split("_")[0]) ?? "";
+
+// "incoming 0.00027654 BTC 3KMmeq…qtc8"; raw base units when the chain is unknown, no
+// amount when netValue is not an integer (it would otherwise read as a wrong BTC amount).
+function utxoTransfer(a: unknown, network: string): string {
+  const symbol = utxoSymbol(network);
+  const magnitude = fromBaseUnits(resolvePath(a, "netValue"), symbol ? 8 : 0)?.replace(/^-/, "");
+  const amount = magnitude && (symbol ? `${magnitude} ${symbol}` : magnitude);
+  return [str(a, "direction"), amount, shortHex(str(a, "address"))].filter(Boolean).join(" ");
 }
 
 function alchemy(body: Body): AutoResult {
@@ -44,12 +71,19 @@ function alchemy(body: Body): AutoResult {
 
   if (type === "ADDRESS_ACTIVITY" || type === "NFT_ACTIVITY") {
     const activity = list(body, "event.activity");
-    // log.removed: the transfer was dropped in a chain reorg.
-    const reorged = activity.some((a) => resolvePath(a, "log.removed") === true);
+    // Bitcoin/Dogecoin activity (txid + netValue per watched address) instead of from/to transfers.
+    const utxo = activity.some((a) => str(a, "txid") !== "");
+    // log.removed (EVM) / removed (UTXO chains): dropped in a chain reorg.
+    const reorged = activity.some(
+      (a) => resolvePath(a, "log.removed") === true || resolvePath(a, "removed") === true
+    );
     const transfer = (a: unknown) =>
-      `${alchemyAmount(a)} ${shortHex(str(a, "fromAddress"))} → ${shortHex(str(a, "toAddress"))}`;
+      utxo
+        ? utxoTransfer(a, network)
+        : `${alchemyAmount(a)} ${shortHex(str(a, "fromAddress"))} → ${shortHex(str(a, "toAddress"))}`;
+    const hash = (a: unknown) => str(a, "hash") || str(a, "txHash") || str(a, "txid");
     const itemLines = activity.slice(0, MAX_LIST_ITEMS).map(
-      (a) => `- ${transfer(a)}\n  tx ${str(a, "hash")}`
+      (a) => `- ${transfer(a)}\n  tx ${hash(a)}`
     );
     if (activity.length > MAX_LIST_ITEMS) {
       itemLines.push(`… and ${activity.length - MAX_LIST_ITEMS} more`);
@@ -60,7 +94,11 @@ function alchemy(body: Body): AutoResult {
       title: `${reorged ? "Reorg: " : ""}[${network || "Alchemy"}] ${summary}`,
       message: lines(...itemLines),
       priority: reorged ? 4 : null,
-      tags: tags(...baseTags, ...activity.map((a) => str(a, "asset").toLowerCase())),
+      tags: tags(
+        ...baseTags,
+        utxo ? utxoSymbol(network).toLowerCase() : "",
+        ...activity.map((a) => (str(a, "asset") || str(a, "asset.code")).toLowerCase())
+      ),
     };
   }
 

@@ -21,6 +21,7 @@ const CATEGORIES: Record<string, string[]> = {
   "Incident Management": ["pagerduty", "opsgenie"],
   "Email": ["smtp", "sendgrid", "mailgun"],
   "SMS": ["twilio-sms", "vonage-sms"],
+  "AI Agents": ["claude-code-task", "github-issue"],
   "Other": ["webhook", "forward", "sse"],
 };
 
