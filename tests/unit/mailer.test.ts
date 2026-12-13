@@ -11,6 +11,9 @@ async function loadMailer(env: Record<string, string>) {
   return import("@/lib/email/mailer");
 }
 
+// No SMTP connection: the host is not reachable in CI and the connect timeout is 15 s.
+const transport = { sendMail: async () => ({ messageId: "<id>" }) } as unknown as ReturnType<typeof nodemailer.createTransport>;
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -21,14 +24,14 @@ describe("system mailer", () => {
     const mailer = await loadMailer(base);
     expect(mailer.isMailerConfigured()).toBe(true);
 
-    const spy = vi.spyOn(nodemailer, "createTransport");
+    const spy = vi.spyOn(nodemailer, "createTransport").mockReturnValue(transport);
     await mailer.sendMail("a@example.com", "s", "h").catch(() => {});
     expect(spy.mock.calls[0][0]).toMatchObject({ requireTLS: false, auth: undefined });
   });
 
   it("requires TLS when credentials are set", async () => {
     const mailer = await loadMailer({ ...base, SMTP_USER: "u", SMTP_PASS: "p" });
-    const spy = vi.spyOn(nodemailer, "createTransport");
+    const spy = vi.spyOn(nodemailer, "createTransport").mockReturnValue(transport);
     await mailer.sendMail("a@example.com", "s", "h").catch(() => {});
     expect(spy.mock.calls[0][0]).toMatchObject({ requireTLS: true, auth: { user: "u", pass: "p" } });
   });
