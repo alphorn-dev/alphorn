@@ -15,6 +15,7 @@ import { canCreateUser } from "./signup";
 import { throttleSignIn } from "./sign-in-throttle";
 import { microsoftEmailVerified } from "./microsoft-email";
 import { clientIp } from "../http/client-ip";
+import { enforceRateLimit, RateLimitError } from "../rate-limit";
 import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
@@ -23,6 +24,7 @@ import { truncate } from "@/channels/truncate";
 import { errorLogFields, isExternalDeliveryError } from "@/channels/errors";
 import {
   verificationEmailTemplate,
+  existingAccountEmailTemplate,
   invitationEmailTemplate,
   passwordResetEmailTemplate,
 } from "../email/templates";
@@ -242,6 +244,9 @@ async function assertOrg2FA(ctx: OrgCtx): Promise<void> {
 }
 
 const betterAuthLogger = logger.child({ component: "better-auth" });
+// Better Auth logs these at error, but they are outcomes of a user's own OAuth sign-in that
+// the sign-in page explains, not faults (logger.error becomes a Sentry issue).
+const EXPECTED_OAUTH_OUTCOMES = new Set(["account_not_linked", "signup_disabled"]);
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, {
@@ -260,7 +265,7 @@ export const auth = betterAuth({
       const bindings = { ...(extra ?? {}), ...errFields };
       // warn goes to info: Better Auth warns on every failed sign-in ("Invalid password",
       // "User not found"), and logger.warn becomes a Sentry issue.
-      const fn = level === "error" ? betterAuthLogger.error
+      const fn = level === "error" && !EXPECTED_OAUTH_OUTCOMES.has(message) ? betterAuthLogger.error
         : level === "debug" ? betterAuthLogger.debug
         : betterAuthLogger.info;
       fn(bindings, message);
@@ -281,6 +286,23 @@ export const auth = betterAuth({
     revokeSessionsOnPasswordReset: true,
     requireEmailVerification: mailerReady,
     ...(mailerReady && {
+      // A sign-up with an address that already has an account answers like a new sign-up, so
+      // the answer reveals nothing; the owner gets this mail instead. Anyone can trigger it
+      // for any address, hence at most one per account and hour.
+      onExistingUserSignUp: async ({ user }) => {
+        try {
+          await enforceRateLimit(`app:existingSignUp:${user.id}`, 1, 60 * 60_000);
+        } catch (err) {
+          if (err instanceof RateLimitError) return;
+          throw err;
+        }
+        await trySendMail(
+          "existing account",
+          user.email,
+          "You already have an account - Alphorn",
+          existingAccountEmailTemplate(requireBaseUrl()),
+        );
+      },
       sendResetPassword: async ({ user, url }) => {
         await trySendMail(
           "password reset",

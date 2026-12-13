@@ -3,15 +3,22 @@ import * as Sentry from "@sentry/nextjs";
 
 const pinoLogger = pino({
   level: process.env.LOG_LEVEL ?? "info",
-  ...(process.env.NODE_ENV !== "production" && {
-    transport: {
-      target: "pino-pretty",
-      options: {
-        colorize: true,
-        singleLine: true,
-      },
-    },
-  }),
+  ...(process.env.NODE_ENV === "production"
+    ? {
+        // Readable in `docker logs` and still one JSON object per line: "level":"info"
+        // and an ISO time. For colors pipe the output through pino-pretty.
+        timestamp: pino.stdTimeFunctions.isoTime,
+        formatters: { level: (label: string) => ({ level: label }) },
+      }
+    : {
+        transport: {
+          target: "pino-pretty",
+          options: {
+            colorize: true,
+            singleLine: true,
+          },
+        },
+      }),
 });
 
 const LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"] as const;

@@ -6,6 +6,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Added
 
+- **Email when someone signs up with an address that already has an account**: the sign-up page still answers as for a new account, so it does not reveal which addresses are registered, but the account's owner now gets an email saying they already have an account, with links to sign in or reset the password (at most one per hour). Needs SMTP.
 - **System emails leave a trace in the log**: every verification, password reset and invitation email the SMTP server accepts is logged with its Message-ID (no address), so a mail that never arrives can be looked up at the SMTP provider. A partly configured SMTP setup (some `SMTP_*` variables missing) now warns at startup instead of silently sending nothing; a Microsoft sign-in refused for an unverified email logs the reason.
 - **Pulseward notifications are recognized**: webhooks from Pulseward (through its Alphorn channel or its generic webhook) get a proper title, message, priority and tags in `auto` extract mode.
 - **Optional monitoring for self-hosters**: Sentry tracing (`SENTRY_TRACES_SAMPLE_RATE`), OpenTelemetry (`OTEL_EXPORTER_OTLP_ENDPOINT`), the Pulseward security SDK and uptime heartbeats for the delivery and retention sweeps. Everything is off unless configured, see `.env.example`.
@@ -15,6 +16,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Changed
 
+- **Production logs are readable**: each log line is still one JSON object, but `level` is now a name (`"info"`, `"error"`) instead of a number and `time` an ISO timestamp instead of epoch milliseconds. If you filter logs on the numeric level, switch to the names. For colored output pipe the logs through `pino-pretty`.
 - **`/api/health` is safer for uptime monitors**: the database check times out after 2 s instead of hanging, and responses are never cached.
 - **Test messages show the real error**: when sending a test message to a channel fails, the dialog shows why instead of a generic error.
 - **Faster dashboard**: the sidebar shows your projects and the Settings and Billing links immediately instead of popping them in after the page loads, and the Messages and webhook pages download less JavaScript. The project switcher also reflects renamed projects and newly added two-factor methods without a reload.
