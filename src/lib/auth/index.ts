@@ -13,6 +13,7 @@ import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
 import { throttleSignIn } from "./sign-in-throttle";
+import { clientIp } from "../http/client-ip";
 import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
 import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
@@ -411,7 +412,11 @@ export const auth = betterAuth({
 
       if (ctx.path === "/sign-in/email") {
         const email = ctx.body?.email;
-        if (typeof email === "string") await throttleSignIn(email);
+        if (typeof email === "string") {
+          // The same client IP as the other rate limits (TRUSTED_PROXIES, see .env.example).
+          const ip = clientIp(ctx.headers?.get("x-forwarded-for"), ctx.headers?.get("x-real-ip"));
+          await throttleSignIn(email, ip);
+        }
         return;
       }
 
