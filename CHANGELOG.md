@@ -16,6 +16,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Changed
 
+- **Node.js 24 is now the minimum**: the Docker image already runs on Node 24. If you run Alphorn outside Docker, upgrade to Node.js 24 or later before updating.
 - **Production logs are readable**: each log line is still one JSON object, but `level` is now a name (`"info"`, `"error"`) instead of a number and `time` an ISO timestamp instead of epoch milliseconds. If you filter logs on the numeric level, switch to the names. For colored output pipe the logs through `pino-pretty`.
 - **`/api/health` is safer for uptime monitors**: the database check times out after 2 s instead of hanging, and responses are never cached.
 - **Test messages show the real error**: when sending a test message to a channel fails, the dialog shows why instead of a generic error.

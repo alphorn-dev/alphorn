@@ -4,7 +4,7 @@ Self-hostable notification router. Receives webhooks (generic, GitHub App, known
 
 ## Stack
 
-- Next.js 16 (App Router) · React 19 · TypeScript 6 strict · Tailwind 4 · Prisma 7 + PostgreSQL 18 · Node 22.12+ (pg-boss minimum; CI uses 22, Docker image 24)
+- Next.js 16 (App Router) · React 19 · TypeScript 6 strict · Tailwind 4 · Prisma 7 + PostgreSQL 18 · Node 24+ (CI and Docker image use 24)
 - **UI**: shadcn/ui `base-nova` style, built on **Base UI (`@base-ui/react`), not Radix**. Do not add `@radix-ui/*` packages. Lucide icons only.
 - **Auth**: Better Auth with organization, two-factor, passkey (`@better-auth/passkey`) and generic OAuth plugins. Social/OIDC providers are env-driven in `src/lib/auth/providers.ts`; sign-up gating (`DISABLE_SIGNUP`, first-user and invitation exceptions) in `src/lib/auth/signup.ts`. An "organization" is called a **project** in the UI.
 - **Prisma client** is generated to `src/generated/prisma`: import `prisma` from `@/lib/db` (types from `@/generated/prisma/client`), **never from `@prisma/client`**.
