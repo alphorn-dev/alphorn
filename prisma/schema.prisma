@@ -18,6 +18,8 @@ model User {
   emailVerified Boolean   @default(false)
   image            String?
   twoFactorEnabled Boolean   @default(false)
+  // Locked by an instance admin: no new sessions; the existing ones are deleted when it is set.
+  disabledAt       DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -29,6 +31,7 @@ model User {
   passkeys         Passkey[]
   usedInviteLinks  InviteLink[]
   createdInviteLinks InviteLink[] @relation("inviteLinkCreator")
+  auditLogs        AuditLog[]
 }
 
 model Session {
@@ -135,6 +138,7 @@ model Organization {
   settings    OrganizationSettings?
   subscription Subscription?
   usageCounters UsageCounter[]
+  auditLogs     AuditLog[]
 }
 
 model Member {
@@ -362,6 +366,9 @@ model Subscription {
   overrideChannelLimit  Int?
   overrideRetentionDays Int?
 
+  // A plan set by an instance admin (no Paddle subscription) ends here and falls back to free.
+  manualPlanExpiresAt   DateTime?
+
   // Last paddle subscription `updated_at` we applied - used to drop out-of-order webhooks
   paddleUpdatedAt       DateTime?
 
@@ -406,4 +413,38 @@ model SubscriptionEvent {
   createdAt      DateTime @default(now())
 
   @@index([organizationId, occurredAt])
+  @@index([paddleEventId])
+}
+
+// What instance admins did and who did it. Operator-only: tenants see AuditLog, never this.
+// No relations on purpose: a row outlives the admin account, the project and the user it names.
+model AdminAction {
+  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid // time-ordered: keyset pagination
+  adminUserId String
+  adminEmail  String   // snapshot, so a deleted admin account stays identifiable
+  action      String   // see src/lib/admin/admin-actions.ts
+  targetType  String   // "project" | "user"
+  targetId    String
+  targetName  String?  // snapshot: project name or user name
+  metadata    Json?
+  createdAt   DateTime @default(now())
+}
+
+model AuditLog {
+  id             String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actorType      String       // "user" | "admin" | "system"
+  actorUserId    String?
+  actorUser      User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorLabel     String?      // "Alphorn admin", "Paddle"; null for users (name comes from the relation)
+  action         String
+  targetType     String?
+  targetId       String?
+  targetName     String?      // snapshot, so deleted targets stay readable
+  metadata       Json?
+  ip             String?
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, id]) // uuidv7 is time-ordered: keyset pagination on id
 }

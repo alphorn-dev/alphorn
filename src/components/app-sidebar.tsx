@@ -27,6 +27,8 @@ import {
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { APP_VERSION } from "@/lib/version";
 import {
+  ArrowLeft,
+  FolderKanban,
   LayoutDashboard,
   Link2,
   Bell,
@@ -35,7 +37,11 @@ import {
   CreditCard,
   Settings,
   LogOut,
+  ScrollText,
+  Shield,
+  TriangleAlert,
   User,
+  Users,
 } from "lucide-react";
 
 const navItems = [
@@ -48,17 +54,30 @@ const navItems = [
   { title: "Settings", href: "/settings", icon: Settings },
 ];
 
-export function AppSidebar({
-  isAdminOrOwner,
-  orgs,
-  activeOrgId,
-  lockedOrgIds,
-}: {
-  isAdminOrOwner: boolean;
-  orgs: Org[];
-  activeOrgId: string | null;
-  lockedOrgIds: string[];
-}) {
+const adminNavItems = [
+  { title: "Overview", href: "/admin", icon: LayoutDashboard },
+  { title: "Projects", href: "/admin/projects", icon: FolderKanban },
+  { title: "Users", href: "/admin/users", icon: Users },
+  { title: "Reports", href: "/admin/reports", icon: BarChart3 },
+  { title: "Delivery failures", href: "/admin/deliveries", icon: TriangleAlert },
+  { title: "Paddle events", href: "/admin/paddle-events", icon: CreditCard }, // billing only
+  { title: "Admin log", href: "/admin/log", icon: ScrollText },
+  { title: "Back to app", href: "/", icon: ArrowLeft },
+];
+
+type Props =
+  // The instance admin area: its own nav, no project context.
+  | { admin: true; billing: boolean }
+  | {
+      admin?: false;
+      isAdminOrOwner: boolean;
+      isInstanceAdmin: boolean;
+      orgs: Org[];
+      activeOrgId: string | null;
+      lockedOrgIds: string[];
+    };
+
+export function AppSidebar(props: Props) {
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = useSession();
@@ -68,10 +87,15 @@ export function AppSidebar({
     Sentry.setUser(session?.user?.id ? { id: session.user.id } : null);
   }, [session?.user?.id]);
 
-  const visibleNavItems = navItems.filter(
-    (item) =>
-      (item.href !== "/settings" && item.href !== "/billing") || isAdminOrOwner
-  );
+  const visibleNavItems = props.admin
+    ? adminNavItems.filter((item) => item.href !== "/admin/paddle-events" || props.billing)
+    : [
+        ...navItems.filter(
+          (item) =>
+            (item.href !== "/settings" && item.href !== "/billing") || props.isAdminOrOwner
+        ),
+        ...(props.isInstanceAdmin ? [{ title: "Admin", href: "/admin", icon: Shield }] : []),
+      ];
 
   const initials =
     session?.user?.name
@@ -86,11 +110,13 @@ export function AppSidebar({
       <SidebarHeader className="p-4">
         <Link href="/" className="flex items-center gap-2 font-bold text-lg tracking-tight">
           <Image src="/logo.svg" alt="Alphorn" width={28} height={28} />
-          Alphorn
+          {props.admin ? "Alphorn admin" : "Alphorn"}
         </Link>
-        <div className="mt-3">
-          <OrgSwitcher orgs={orgs} activeOrgId={activeOrgId} lockedOrgIds={lockedOrgIds} />
-        </div>
+        {!props.admin && (
+          <div className="mt-3">
+            <OrgSwitcher orgs={props.orgs} activeOrgId={props.activeOrgId} lockedOrgIds={props.lockedOrgIds} />
+          </div>
+        )}
       </SidebarHeader>
 
       <SidebarContent className="pt-2">
@@ -99,8 +125,8 @@ export function AppSidebar({
             <SidebarMenu className="gap-1">
               {visibleNavItems.map((item) => {
                 const isActive =
-                  item.href === "/"
-                    ? pathname === "/"
+                  item.href === "/" || item.href === "/admin"
+                    ? pathname === item.href
                     : pathname.startsWith(item.href);
                 const Icon = item.icon;
                 return (

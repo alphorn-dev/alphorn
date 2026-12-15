@@ -1,9 +1,11 @@
-import { APIError, type createAuthMiddleware } from "better-auth/api";
+import { APIError, getSessionFromCtx, type createAuthMiddleware } from "better-auth/api";
 import { NextResponse, type NextRequest } from "next/server";
 import { clientCountry, clientIp, requestInfo } from "@pulseward/security/next";
 import type { LocalRule } from "@pulseward/security";
 import { prisma } from "../db";
 import { security } from "../security";
+import { recordAudit } from "../audit";
+import { logger } from "../logger";
 import { endpointSucceeded } from "./second-factor";
 import { scrubPath } from "../sentry-scrub";
 
@@ -50,6 +52,7 @@ const GUARDED: Record<string, LocalRule[]> = {
 };
 
 export async function securityBefore(ctx: Ctx): Promise<void> {
+  await stashPrevious(ctx);
   const rules = GUARDED[ctx.path];
   if (!rules) return;
   const { ip, country } = requestFields(ctx);
@@ -68,6 +71,99 @@ const ORG_ADMIN_PATHS = new Set([
   "/organization/remove-member",
   "/organization/update-member-role",
 ]);
+
+type Row = Record<string, unknown>;
+type Audit = Omit<Parameters<typeof recordAudit>[0], "actor" | "context" | "pulseward" | "severity">;
+
+/** The value an org change overwrites (old role, old name), read in securityBefore for the audit `from`.
+ * Keyed by the per-request context object both hooks share. */
+const previous = new WeakMap<object, string>();
+
+async function stashPrevious(ctx: Ctx): Promise<void> {
+  const body = (ctx.body ?? {}) as Row;
+  const memberId = ctx.path === "/organization/update-member-role" && str(body.memberId);
+  // ponytail: without organizationId (the active project) the row keeps only `to`.
+  const orgId =
+    ctx.path === "/organization/update" && (body.data as Row | undefined)?.name !== undefined && str(body.organizationId);
+  if (!memberId && !orgId) return;
+  // Runs before the endpoint's own checks: read only inside the caller's projects.
+  const session = await getSessionFromCtx(ctx);
+  if (!session) return;
+  const mine = { members: { some: { userId: session.user.id } } };
+  const from = memberId
+    ? (await prisma.member.findFirst({ where: { id: memberId, organization: mine }, select: { role: true } }))?.role
+    : (await prisma.organization.findFirst({ where: { id: orgId as string, ...mine }, select: { name: true } }))?.name;
+  if (from !== undefined) previous.set(ctx.context, from);
+}
+
+async function memberTarget(m: Row) {
+  const userId = String(m.userId);
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } });
+  return { type: "user", id: userId, name: user?.name };
+}
+
+/**
+ * The audit row for a successful organization change, from what the endpoint returned. Only
+ * this hook writes these rows: the settings server actions reach the same endpoints via auth.api.
+ */
+const ORG_AUDIT: Record<string, (r: Row, body: Row, from: string | undefined) => Promise<Audit[]>> = {
+  "/organization/invite-member": async (r) => [
+    {
+      orgId: String(r.organizationId),
+      action: "member.invite",
+      target: { type: "invitation", id: String(r.id), name: String(r.email) },
+      metadata: { role: String(r.role) },
+    },
+  ],
+  "/organization/cancel-invitation": async (r) => [
+    { orgId: String(r.organizationId), action: "invitation.cancel", target: { type: "invitation", id: String(r.id) } },
+  ],
+  "/organization/remove-member": async (r) => {
+    const m = r.member as Row;
+    return [
+      { orgId: String(m.organizationId), action: "member.remove", target: await memberTarget(m), metadata: { role: String(m.role) } },
+    ];
+  },
+  "/organization/update-member-role": async (r, _body, from) => [
+    {
+      orgId: String(r.organizationId),
+      action: "member.role.update",
+      target: await memberTarget(r),
+      metadata: { ...(from !== undefined && { from }), to: String(r.role) },
+    },
+  ],
+  "/organization/accept-invitation": async (r) => {
+    const m = r.member as Row;
+    return [
+      {
+        orgId: String(m.organizationId),
+        action: "member.join",
+        target: await memberTarget(m),
+        metadata: { via: "invitation", role: String(m.role) },
+      },
+    ];
+  },
+  "/organization/leave": async (r) => [
+    { orgId: String(r.organizationId), action: "member.leave", target: await memberTarget(r), metadata: { role: String(r.role) } },
+  ],
+  "/organization/update": async (r, body, from) => {
+    const data = (body.data ?? {}) as Row;
+    const target = { type: "project", id: String(r.id), name: str(r.name) };
+    // The endpoint's other fields, by name: `data` is the raw body, unknown keys included.
+    const changed = ["slug", "logo", "metadata"].filter((k) => data[k] !== undefined);
+    const rows: Audit[] = [];
+    if (data.name !== undefined) {
+      rows.push({
+        orgId: target.id,
+        action: "project.rename",
+        target,
+        metadata: { ...(from !== undefined && { from }), to: String(data.name) },
+      });
+    }
+    if (changed.length) rows.push({ orgId: target.id, action: "project.settings.update", target, metadata: { changed } });
+    return rows;
+  },
+};
 
 /** Runs after every Better Auth route, success or failure. Events are fire and forget; only a
  * failed sign-in or a reset request costs one extra user lookup (for enumeration detection). */
@@ -137,15 +233,31 @@ export async function securityAfter(ctx: Ctx): Promise<void> {
 
   if (ctx.path.startsWith("/organization/")) {
     const orgId = str(ctx.body?.organizationId);
-    if (ok && userId && ORG_ADMIN_PATHS.has(ctx.path)) {
+    const audit = ORG_AUDIT[ctx.path];
+    if (ok && userId && audit) {
       const role = str(ctx.body?.role);
-      void security.adminAction({
-        ...f,
-        action: ctx.path.slice("/organization/".length),
-        target: `organization:${orgId ?? "active"}`,
-        severity: ctx.path === "/organization/update-member-role" && role === "owner" ? "high" : "medium",
-        attributes: role ? { role } : undefined,
-      });
+      // Pulseward keeps today's event names for the admin paths; the others are new events.
+      const legacy = ORG_ADMIN_PATHS.has(ctx.path);
+      // The change has committed: a failure building or writing the audit row must not turn it into a 500.
+      try {
+        for (const row of await audit(returned as Row, (ctx.body ?? {}) as Row, previous.get(ctx.context))) {
+          await recordAudit({
+            ...row,
+            actor: { type: "user", userId },
+            context: req,
+            ...(legacy && {
+              severity: ctx.path === "/organization/update-member-role" && role === "owner" ? "high" : "medium",
+              pulseward: {
+                action: ctx.path.slice("/organization/".length),
+                target: `organization:${orgId ?? "active"}`,
+                attributes: role ? { role } : undefined,
+              },
+            }),
+          });
+        }
+      } catch (err) {
+        logger.error({ component: "audit", orgId, path: ctx.path, err }, "Audit log row for organization change failed");
+      }
     } else if (!ok && returned instanceof APIError && returned.statusCode === 403) {
       void security.accessDenied({ ...f, permission: ctx.path });
     }
@@ -164,11 +276,17 @@ const SIGN_IN_METHODS: Record<string, (ctx: Ctx) => string | undefined> = {
 
 /** databaseHooks.session.create.after: the reliable sign-in success, whatever the method. */
 export async function reportSignIn(userId: string, ctx: Ctx | null | undefined): Promise<void> {
-  const method = ctx && SIGN_IN_METHODS[ctx.path];
-  if (!ctx || !method) return;
   // The email lets the SDK remember this IP for the account, so failed sign-ins by a stranger
   // can never lock the owner out (brute_force_account spares known IPs).
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, disabledAt: true } });
+  // Runs after the session committed: a sign-in that passed assertSignInAllowed just before an
+  // admin locked the account, and committed after lockUser deleted the sessions, ends here.
+  if (user?.disabledAt) {
+    await prisma.session.deleteMany({ where: { userId } });
+    return;
+  }
+  const method = ctx && SIGN_IN_METHODS[ctx.path];
+  if (!ctx || !method) return;
   void security.loginSucceeded({
     ...requestFields(ctx),
     userId,
@@ -182,23 +300,26 @@ export function reportSignUp(user: { id: string; email: string }, ctx: Ctx | nul
   void security.signup({ ...(ctx ? requestFields(ctx) : {}), userId: user.id, email: user.email });
 }
 
+const signInBlocked = () =>
+  new APIError("FORBIDDEN", {
+    code: "SIGN_IN_BLOCKED",
+    message: "Sign-in is not allowed for this account. Contact your administrator.",
+  });
+
 /**
  * databaseHooks.session.create.before: every sign-in method (password, passkey, social, OIDC,
- * email link) ends in a session, so the Pulseward block list is checked here with the user's id
- * and email. Only the policy lists apply here (rules: []): the per-route rules run in securityBefore.
+ * email link, 2FA completion) ends in a session, so an account locked by an instance admin
+ * (User.disabledAt) and the Pulseward block list are checked here with the user's id and email.
+ * Only the policy lists apply here (rules: []): the per-route rules run in securityBefore.
  */
 export async function assertSignInAllowed(userId: string, ctx: Ctx | null | undefined): Promise<void> {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-  const { ip, country } = ctx ? requestFields(ctx) : { ip: undefined, country: undefined };
-  const d = await security.check({ ip, country, userId, email: user?.email, rules: [] });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, disabledAt: true } });
   // The user already proved who they are, so naming the block reveals nothing. The code makes the
   // OAuth callback redirect to the sign-in page (onAPIError.errorURL) instead of failing raw.
-  if (!d.allowed) {
-    throw new APIError("FORBIDDEN", {
-      code: "SIGN_IN_BLOCKED",
-      message: "Sign-in is not allowed for this account. Contact your administrator.",
-    });
-  }
+  if (user?.disabledAt) throw signInBlocked();
+  const { ip, country } = ctx ? requestFields(ctx) : { ip: undefined, country: undefined };
+  const d = await security.check({ ip, country, userId, email: user?.email, rules: [] });
+  if (!d.allowed) throw signInBlocked();
 }
 
 const SESSION_COOKIES = ["better-auth.session_token", "better-auth.session_data", "better-auth.dont_remember"].flatMap(

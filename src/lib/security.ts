@@ -38,9 +38,8 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   },
 }));
 
-/** Client IP, country and current path for events from server actions and server components. */
-export async function requestContext() {
-  const h = await headers();
+/** Client IP, country and current path from request headers (route handlers: `req.headers`). */
+export function requestContextFrom(h: Headers) {
   return {
     ip: clientIp(h, security.clientIp),
     country: clientCountry(h, security.country),
@@ -48,12 +47,7 @@ export async function requestContext() {
   };
 }
 
-/** An admin mutation of project data (role, delete, keys, security settings). */
-export async function reportAdminAction(
-  userId: string,
-  action: string,
-  target: string,
-  severity?: "low" | "medium" | "high",
-): Promise<void> {
-  void security.adminAction({ userId, action, target, severity, ...(await requestContext()) });
+/** Same, for events from server actions and server components. */
+export async function requestContext() {
+  return requestContextFrom(await headers());
 }

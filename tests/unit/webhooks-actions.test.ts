@@ -18,7 +18,7 @@ vi.mock("@/lib/auth/server", () => ({
   requireSession: async () => ({ session: { activeOrganizationId: "org_1" } }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
-vi.mock("@/lib/security", () => ({ reportAdminAction: async () => {} }));
+vi.mock("@/lib/audit", () => ({ recordAudit: async () => {} }));
 vi.mock("@/lib/billing/subscription", () => ({ getOrgLimits: async () => null }));
 
 import {
@@ -143,6 +143,8 @@ describe("extractSource", () => {
 
 describe("updateWebhookChannels", () => {
   it("scopes the link delete to the looked-up webhook and the caller's project", async () => {
+    // One stored link, so saving none is a change.
+    mocks.webhookChannel.findMany.mockResolvedValueOnce([{ channelId: "ch_1", enabled: true, filter: null }]);
     const result = await updateWebhookChannels("wh_own", { channelIds: [] });
     expect(result).toEqual({ ok: true, data: undefined });
     expect(mocks.webhookChannel.deleteMany).toHaveBeenCalledWith({

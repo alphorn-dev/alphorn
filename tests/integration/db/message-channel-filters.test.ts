@@ -81,6 +81,12 @@ describe("getChannelDeliveryStats", () => {
     expect(stats).toMatchObject({ delivered: 0, failed: 0, pending: 1, successRate: null, lastFailure: null });
   });
 
+  it("returns nothing for a deleted channel", async () => {
+    const { f } = await setup();
+    await prisma.channel.update({ where: { id: f.channelId }, data: { deletedAt: new Date() } });
+    expect(await getChannelDeliveryStats(f.channelId)).toMatchObject({ delivered: 0, failed: 0, lastFailure: null });
+  });
+
   it("returns nothing for another organization's channel", async () => {
     const { f } = await setup();
     auth.orgId = (await createDeliveryFixture()).organizationId;

@@ -10,7 +10,8 @@ import { getPaddle } from "@/lib/billing/paddle";
 import { claimPaddleEvent } from "@/lib/billing/paddle-events";
 import { paddleEnv } from "@/lib/billing/env";
 import { getPlanFromPriceId, getMessagePackPriceId } from "@/lib/billing/plans";
-import { limitsForSubscription } from "@/lib/billing/subscription";
+import { enforcePlanLimits } from "@/lib/billing/enforce-limits";
+import { effectivePlan } from "@/lib/billing/subscription";
 import { recordSubscriptionTransition } from "@/lib/billing/subscription-events";
 import { verifyOrganizationSignature } from "@/lib/billing/checkout-signature";
 import { prisma } from "@/lib/db";
@@ -21,6 +22,8 @@ import {
 import { logger } from "@/lib/logger";
 import { requestInfo } from "@pulseward/security/next";
 import { security } from "@/lib/security";
+import { recordAudit } from "@/lib/audit";
+import type { AuditAction } from "@/lib/audit-catalog";
 
 const log = logger.child({ module: "paddle-webhook" });
 const PADDLE_WEBHOOK_BODY_LIMIT_BYTES = 256 * 1024;
@@ -81,6 +84,7 @@ export async function POST(request: Request) {
   // Idempotency + handler in one transaction. Inserting PaddleEvent at the
   // start atomically claims the event ID; if the handler throws, the whole
   // transaction rolls back and Paddle's retry will reprocess cleanly.
+  let packChange: PackChange | undefined;
   try {
     await prisma.$transaction(
       async (tx) => {
@@ -88,7 +92,7 @@ export async function POST(request: Request) {
           throw new DuplicateEventError();
         }
 
-        await dispatch(tx, event);
+        packChange = await dispatch(tx, event);
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
@@ -157,6 +161,42 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 
+  // After the commit, never inside the transaction: recordAudit uses its own connection and
+  // must not roll the event back. One row per SubscriptionEvent this event produced.
+  // The event is already applied: a failed read here must not answer 500.
+  try {
+    const transitions = await prisma.subscriptionEvent.findMany({
+      where: { paddleEventId: event.eventId },
+    });
+    for (const t of transitions) {
+      await recordAudit({
+        orgId: t.organizationId,
+        actor: { type: "system", label: "Paddle" },
+        action: `subscription.${t.type}` as AuditAction,
+        target: { type: "subscription", id: t.organizationId },
+        metadata: {
+          fromPlan: t.fromPlan,
+          toPlan: t.toPlan,
+          fromStatus: t.fromStatus,
+          toStatus: t.toStatus,
+        },
+        context: {},
+      });
+    }
+    if (packChange) {
+      await recordAudit({
+        orgId: packChange.orgId,
+        actor: { type: "system", label: "Paddle" },
+        action: `billing.message_pack.${packChange.type}`,
+        target: { type: "subscription", id: packChange.orgId },
+        metadata: { packs: packChange.packs },
+        context: {},
+      });
+    }
+  } catch (err) {
+    log.error({ err, eventId: event.eventId }, "Audit log for paddle event failed");
+  }
+
   log.info(
     { eventId: event.eventId, eventType: event.eventType },
     "Processed paddle webhook event",
@@ -168,18 +208,20 @@ class DuplicateEventError extends Error {}
 class RetryableError extends Error {}
 class RejectedEventError extends Error {}
 
-async function dispatch(tx: Tx, event: EventEntity) {
+/** A change of purchased message packs: no SubscriptionEvent records it, so it is audited on its own. */
+type PackChange = { orgId: string; type: "purchase" | "reset"; packs: number };
+
+async function dispatch(tx: Tx, event: EventEntity): Promise<PackChange | undefined> {
   switch (event.eventType) {
     case EventName.SubscriptionCreated:
     case EventName.SubscriptionUpdated:
     case EventName.SubscriptionActivated:
     case EventName.SubscriptionResumed:
-      await handleSubscriptionUpdate(
+      return handleSubscriptionUpdate(
         tx,
         event.data as SubscriptionNotification,
         event.eventId,
       );
-      break;
 
     case EventName.SubscriptionCanceled:
       await handleSubscriptionStatus(
@@ -209,12 +251,11 @@ async function dispatch(tx: Tx, event: EventEntity) {
       break;
 
     case EventName.TransactionCompleted:
-      await handleTransactionCompleted(
+      return handleTransactionCompleted(
         tx,
         event.data as TransactionNotification,
         event.eventId,
       );
-      break;
 
     default:
       log.info(
@@ -355,7 +396,7 @@ async function handleSubscriptionUpdate(
   tx: Tx,
   data: SubscriptionNotification,
   paddleEventId: string,
-) {
+): Promise<PackChange | undefined> {
   const organizationId = await resolveOrgIdForSubscription(tx, data, paddleEventId);
   if (!organizationId) {
     // The checkout's customData is the only authoritative source for the
@@ -409,6 +450,8 @@ async function handleSubscriptionUpdate(
       paddleUpdatedAt: true,
       plan: true,
       status: true,
+      manualPlanExpiresAt: true,
+      purchasedPacks: true,
     },
   });
 
@@ -424,7 +467,7 @@ async function handleSubscriptionUpdate(
   // Enterprise plans are manual-only and never bound to a Paddle subscription.
   // If a webhook somehow resolves to an enterprise org (e.g. a stray checkout
   // with our organizationId in customData), refuse to overwrite it.
-  if (existing?.plan === "enterprise") {
+  if (existing && effectivePlan(existing) === "enterprise") {
     log.warn(
       { organizationId, subscriptionId: data.id },
       "Refusing to overwrite enterprise plan from Paddle webhook",
@@ -496,56 +539,8 @@ async function handleSubscriptionUpdate(
     { organizationId, subscriptionId: data.id, plan, billingPeriodChanged },
     "Subscription updated",
   );
-}
-
-// On a plan downgrade, soft-disable the oldest-kept webhooks/channels that
-// exceed the new plan's limit. A no-op when the plan allows more than is
-// currently enabled (upgrades, steady-state) because the skip() returns no
-// rows.
-async function enforcePlanLimits(tx: Tx, organizationId: string) {
-  const sub = await tx.subscription.findUnique({
-    where: { organizationId },
-  });
-  if (!sub) return;
-
-  const limits = limitsForSubscription(sub);
-
-  if (limits.webhooks !== null) {
-    const excess = await tx.webhook.findMany({
-      where: { organizationId, enabled: true, deletedAt: null },
-      orderBy: { createdAt: "asc" },
-      skip: limits.webhooks,
-      select: { id: true },
-    });
-    if (excess.length > 0) {
-      await tx.webhook.updateMany({
-        where: { id: { in: excess.map((w) => w.id) } },
-        data: { enabled: false },
-      });
-      log.info(
-        { organizationId, count: excess.length, limit: limits.webhooks },
-        "Disabled over-quota webhooks after plan change",
-      );
-    }
-  }
-
-  if (limits.channels !== null) {
-    const excess = await tx.channel.findMany({
-      where: { organizationId, enabled: true, deletedAt: null },
-      orderBy: { createdAt: "asc" },
-      skip: limits.channels,
-      select: { id: true },
-    });
-    if (excess.length > 0) {
-      await tx.channel.updateMany({
-        where: { id: { in: excess.map((c) => c.id) } },
-        data: { enabled: false },
-      });
-      log.info(
-        { organizationId, count: excess.length, limit: limits.channels },
-        "Disabled over-quota channels after plan change",
-      );
-    }
+  if (billingPeriodChanged && existing.purchasedPacks > 0) {
+    return { orgId: organizationId, type: "reset", packs: existing.purchasedPacks };
   }
 }
 
@@ -631,7 +626,7 @@ async function handleTransactionCompleted(
   tx: Tx,
   data: TransactionNotification,
   paddleEventId: string,
-) {
+): Promise<PackChange | undefined> {
   const messagePackPriceId = getMessagePackPriceId();
   if (!messagePackPriceId) return;
 
@@ -681,4 +676,5 @@ async function handleTransactionCompleted(
     { organizationId: orgId, packs: totalPacks },
     "Message pack transaction confirmed",
   );
+  return { orgId, type: "purchase", packs: totalPacks };
 }

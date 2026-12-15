@@ -45,10 +45,10 @@ vi.mock("@/lib/auth/server", () => {
   };
 });
 vi.mock("@/lib/security", () => ({
-  reportAdminAction: vi.fn(),
   requestContext: vi.fn(async () => ({})),
   security: { accessDenied: vi.fn(), tokenInvalid: vi.fn() },
 }));
+vi.mock("@/lib/audit", () => ({ recordAudit: vi.fn() }));
 vi.mock("@/lib/billing/subscription", () => ({ hasLiveSubscription: vi.fn(async () => false) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));

@@ -11,9 +11,9 @@ process.env.PADDLE_PRICE_ID_BUSINESS = "pri_test_business";
 process.env.PADDLE_PRICE_ID_MESSAGE_PACK = "pri_test_pack";
 process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN = "test_client_token";
 
-const auth = vi.hoisted(() => ({ orgId: "" }));
+const auth = vi.hoisted(() => ({ orgId: "", userId: "usr_limits" }));
 vi.mock("@/lib/auth/server", () => ({
-  requireAdminOrOwner: async () => ({ orgId: auth.orgId }),
+  requireAdminOrOwner: async () => ({ orgId: auth.orgId, session: { user: { id: auth.userId } } }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
@@ -51,6 +51,7 @@ async function createWebhook(enabled: boolean) {
 }
 
 beforeEach(async () => {
+  await prisma.user.create({ data: { id: auth.userId, email: `${auth.userId}@example.com`, name: "Actor" } });
   auth.orgId = `org_${nanoid(10)}`;
   await prisma.organization.create({ data: { id: auth.orgId, name: "Limits org" } });
 });

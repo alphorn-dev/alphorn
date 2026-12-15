@@ -12,6 +12,7 @@ import { oidcProviderId, sessionSatisfies2FA } from "./two-factor-policy";
 import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
 import { canCreateUser } from "./signup";
+import { instanceAdminEmails } from "./instance-admin";
 import { throttleSignIn } from "./sign-in-throttle";
 import { microsoftEmailVerified } from "./microsoft-email";
 import { clientIp } from "../http/client-ip";
@@ -187,6 +188,30 @@ async function assertOrgAdmin(ctx: OrgCtx): Promise<void> {
   }
 }
 
+const ROLES = new Set(["owner", "admin", "member"]);
+
+/** Role checks across the app compare exactly ("owner"); Better Auth would also store lists ("owner,member"). */
+function assertSingleRole(role: unknown): void {
+  if (typeof role !== "string" || !ROLES.has(role)) {
+    throw new APIError("BAD_REQUEST", { message: "Invalid role" });
+  }
+}
+
+/** The limit of updateProjectName(), for clients that call Better Auth directly. */
+function assertProjectName(name: unknown): void {
+  if (typeof name === "string" && name.length > 100) {
+    throw new APIError("BAD_REQUEST", { message: "Project name is too long" });
+  }
+}
+
+/** An invitation only carries the authority of whoever sent it: none while that account is locked. */
+async function assertInviterActive(ctx: OrgCtx): Promise<void> {
+  const id = (ctx.body as { invitationId?: unknown } | undefined)?.invitationId;
+  if (typeof id !== "string") return;
+  const locked = await prisma.invitation.count({ where: { id, inviter: { disabledAt: { not: null } } } });
+  if (locked > 0) throw new APIError("FORBIDDEN", { message: "This invitation is no longer valid" });
+}
+
 /**
  * Hosted: a user may own FREE_PROJECT_LIMIT projects on the free plan, or the free quota
  * multiplies with every new project. Every project is created through this endpoint.
@@ -199,7 +224,11 @@ async function assertFreeProjectLimit(ctx: OrgCtx): Promise<void> {
     where: { userId: session.user.id, role: "owner" },
     select: {
       organization: {
-        select: { subscription: { select: { plan: true, status: true, currentPeriodEnd: true } } },
+        select: {
+          subscription: {
+            select: { plan: true, status: true, currentPeriodEnd: true, manualPlanExpiresAt: true, paddleSubscriptionId: true },
+          },
+        },
       },
     },
   });
@@ -342,6 +371,10 @@ export const auth = betterAuth({
   },
   user: {
     changeEmail: mailerReady ? { enabled: true } : undefined,
+    additionalFields: {
+      // Locked by an instance admin (src/lib/admin/mutations.ts). Server-set only.
+      disabledAt: { type: "date", required: false, input: false },
+    },
   },
   // HTTP only (auth.api calls still work): email changes go through requestEmailChange() in
   // profile/actions.ts, which checks the current password first.
@@ -432,6 +465,15 @@ export const auth = betterAuth({
               message: "Sign-ups are disabled. Ask an administrator for an invitation.",
             });
           }
+          // An account created with a password is verified by a click of the address's owner,
+          // whoever set the password. A listed address is created by a provider that vouches
+          // for it, or listed only once its account exists.
+          if (!user.emailVerified && instanceAdminEmails().has(user.email.toLowerCase())) {
+            throw new APIError("FORBIDDEN", {
+              code: "INSTANCE_ADMIN_ADDRESS",
+              message: "This address is reserved for an instance admin. Sign in with a provider, or ask the operator.",
+            });
+          }
           // requireEmailVerification only withholds the session: the user and the Microsoft
           // link would still be created, and start working once the address's real owner
           // verifies it. A Microsoft tenant can assert any email, so create nothing.
@@ -504,6 +546,12 @@ export const auth = betterAuth({
       if (ORG_ADMIN_READ_PATHS.has(ctx.path)) {
         await assertOrgAdmin(ctx);
       }
+      if (ctx.path === "/organization/update-member-role" || ctx.path === "/organization/invite-member") {
+        assertSingleRole(ctx.body?.role);
+      }
+      if (ctx.path === "/organization/create") assertProjectName(ctx.body?.name);
+      if (ctx.path === "/organization/update") assertProjectName(ctx.body?.data?.name);
+      if (ctx.path === "/organization/accept-invitation") await assertInviterActive(ctx);
     }),
     // Marks a session verified, resets the wrong-code count, signs out other sessions when a
     // factor is removed (./second-factor-hooks.ts).

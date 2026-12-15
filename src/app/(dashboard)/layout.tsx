@@ -5,6 +5,7 @@ import {
   getSession,
   isSecondFactorPending,
 } from "@/lib/auth/server";
+import { isInstanceAdmin } from "@/lib/auth/instance-admin";
 import { prisma } from "@/lib/db";
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
@@ -45,6 +46,7 @@ export default async function DashboardLayout({
     <SidebarProvider>
       <AppSidebar
         isAdminOrOwner={role === "owner" || role === "admin"}
+        isInstanceAdmin={isInstanceAdmin(session.user)}
         orgs={memberships.map((m) => m.organization)}
         activeOrgId={session.session.activeOrganizationId ?? null}
         lockedOrgIds={lockedOrgIds}

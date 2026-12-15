@@ -17,6 +17,7 @@ import {
   type PlanId,
 } from "@/lib/billing/plans";
 import { signOrganizationId } from "@/lib/billing/checkout-signature";
+import { recordAudit } from "@/lib/audit";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 
 // Plans sold through Paddle checkout.
@@ -104,6 +105,14 @@ export async function startPlanChange(
     if (!priceId) throw new UserError("Invalid plan");
 
     const sub = await getOrCreateSubscription(orgId);
+    const recordPlanChange = () =>
+      recordAudit({
+        orgId,
+        actor: { type: "user", userId: session.user.id },
+        action: "billing.plan_change.start",
+        target: { type: "subscription", id: orgId },
+        metadata: { plan },
+      });
 
     if (sub.paddleSubscriptionId) {
       const paddle = getPaddle();
@@ -118,16 +127,19 @@ export async function startPlanChange(
         if (live.scheduledChange) {
           await paddle.subscriptions.update(live.id, { scheduledChange: null });
         }
-        if (!live.items.some((item) => item.price?.id === priceId)) {
+        const hasPlan = live.items.some((item) => item.price?.id === priceId);
+        if (!hasPlan) {
           await paddle.subscriptions.update(live.id, {
             items: [{ priceId, quantity: 1 }],
             prorationBillingMode: "prorated_immediately",
           });
         }
+        if (live.scheduledChange || !hasPlan) await recordPlanChange();
         return { kind: "changed" as const };
       }
     }
 
+    await recordPlanChange();
     return {
       kind: "checkout" as const,
       priceId,
@@ -203,7 +215,7 @@ export async function getCustomerPortalUrl(): Promise<ActionResult<string>> {
 
 export async function cancelSubscription(): Promise<ActionResult> {
   return runAction(async () => {
-    const { orgId } = await requireAdminOrOwner();
+    const { session, orgId } = await requireAdminOrOwner();
 
     const paddle = getPaddle();
     if (!paddle) throw new UserError("Billing not configured");
@@ -219,6 +231,13 @@ export async function cancelSubscription(): Promise<ActionResult> {
 
     await paddle.subscriptions.cancel(sub.paddleSubscriptionId, {
       effectiveFrom: "next_billing_period",
+    });
+
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "billing.cancel",
+      target: { type: "subscription", id: orgId },
     });
   });
 }

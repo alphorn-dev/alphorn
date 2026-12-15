@@ -1,8 +1,9 @@
 import { cache } from "react";
 import * as Sentry from "@sentry/nextjs";
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { auth } from ".";
+import { isInstanceAdmin } from "./instance-admin";
 import { sessionSatisfies2FA } from "./two-factor-policy";
 import { factorState } from "./second-factor-hooks";
 import { secondFactorPending } from "./second-factor";
@@ -97,7 +98,14 @@ export const isSecondFactorPending = cache(async (): Promise<boolean> => {
 /** The signed-in session, or null when signed out or the second factor is still pending. */
 export const getSession = cache(async () => {
   const session = await getRawSession();
-  if (!session || (await isSecondFactorPending())) return null;
+  if (!session) return null;
+  // Locked by an instance admin: lockUser() deletes the sessions, this ends one it missed.
+  if (session.user.disabledAt) {
+    const { prisma } = await import("../db");
+    await prisma.session.deleteMany({ where: { userId: session.user.id } });
+    return null;
+  }
+  if (await isSecondFactorPending()) return null;
 
   const satisfies2FA = await sessionSatisfies2FA(session);
   const resolvedOrgId = await resolveActiveOrgId(
@@ -183,6 +191,18 @@ export async function requireAdminOrOwner() {
     throw new UserError("Permission denied");
   }
   return { session, orgId, role };
+}
+
+/**
+ * Instance admin (INSTANCE_ADMIN_EMAILS) with a proven second factor. Anyone else gets a
+ * 404, so /admin does not reveal that it exists. A listed admin without 2FA is sent to the
+ * notice page. First call in every /admin page and action.
+ */
+export async function requireInstanceAdmin() {
+  const session = await requireSession();
+  if (!isInstanceAdmin(session.user)) notFound();
+  if (!(await sessionSatisfies2FA(session))) redirect("/admin/two-factor");
+  return { session };
 }
 
 /**

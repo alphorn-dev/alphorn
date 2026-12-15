@@ -2,7 +2,7 @@
 
 import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
-import { reportAdminAction } from "@/lib/security";
+import { recordAudit } from "@/lib/audit";
 import { getOrgLimits } from "@/lib/billing/subscription";
 import { withinChannelLimit } from "@/lib/webhook-limit";
 import { getChannel } from "@/channels";
@@ -12,6 +12,7 @@ import { idSchema, resourceNameSchema } from "@/lib/schemas";
 import { z } from "zod";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 import type { Prisma } from "@/generated/prisma/client";
+import { isDeepStrictEqual } from "node:util";
 import { decryptJson, encryptJson } from "@/lib/crypto/secrets";
 import { isExternalDeliveryError, isPermanentChannelError } from "@/channels/errors";
 
@@ -51,7 +52,7 @@ export async function getChannelDeliveryStats(channelId: string) {
   const { orgId } = await requireOrgSession();
   channelId = idSchema.parse(channelId);
   const since = new Date(Date.now() - CHANNEL_STATS_DAYS * 24 * 60 * 60 * 1000);
-  const where = { channelId, channel: { organizationId: orgId }, createdAt: { gte: since } };
+  const where = { channelId, channel: { organizationId: orgId, deletedAt: null }, createdAt: { gte: since } };
 
   const [groups, lastFailure] = await Promise.all([
     prisma.delivery.groupBy({ by: ["status"], where, _count: { _all: true } }),
@@ -122,7 +123,7 @@ export async function createChannel(data: {
   config: Record<string, unknown>;
 }): Promise<ActionResult> {
   return runAction(async () => {
-    const { orgId } = await requireAdminOrOwner();
+    const { session, orgId } = await requireAdminOrOwner();
     const input = createChannelSchema.parse(data);
 
     const handler = getChannel(input.type);
@@ -132,7 +133,7 @@ export async function createChannel(data: {
     // server URLs, HTTP method) are stored, not the raw form strings.
     const config = handler.configSchema.parse(input.config);
 
-    await withinChannelLimit(orgId, (tx) =>
+    const channel = await withinChannelLimit(orgId, (tx) =>
       tx.channel.create({
         data: {
           id: generateChannelId(),
@@ -145,6 +146,13 @@ export async function createChannel(data: {
       }),
     );
 
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "channel.create",
+      target: { type: "channel", id: channel.id, name: channel.name },
+      metadata: { type: input.type },
+    });
     revalidatePath("/channels");
   });
 }
@@ -164,7 +172,7 @@ export async function updateChannel(
   }
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { orgId } = await requireAdminOrOwner();
+    const { session, orgId } = await requireAdminOrOwner();
     id = idSchema.parse(id);
     const input = updateChannelSchema.parse(data);
 
@@ -202,6 +210,21 @@ export async function updateChannel(
       },
     });
 
+    // Field names only, never values: the config holds credentials.
+    const changed = [
+      input.name !== existing.name && "name",
+      !isDeepStrictEqual(decryptJson(existing.config), config) && "config",
+      input.enabled !== existing.enabled && "enabled",
+    ].filter((f) => f !== false);
+    if (changed.length > 0) {
+      await recordAudit({
+        orgId,
+        actor: { type: "user", userId: session.user.id },
+        action: "channel.update",
+        target: { type: "channel", id: existing.id, name: input.name },
+        metadata: { changed },
+      });
+    }
     revalidatePath("/channels");
   });
 }
@@ -213,7 +236,7 @@ export async function deleteChannel(id: string): Promise<ActionResult> {
 
     const existing = await prisma.channel.findFirst({
       where: { id, organizationId: orgId, deletedAt: null },
-      select: { id: true },
+      select: { id: true, name: true },
     });
     if (!existing) throw new UserError("Channel not found");
 
@@ -230,7 +253,12 @@ export async function deleteChannel(id: string): Promise<ActionResult> {
         data: { deletedAt: new Date(), enabled: false, config: {} },
       }),
     ]);
-    void reportAdminAction(session.user.id, "channel.delete", `channel:${existing.id}`);
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "channel.delete",
+      target: { type: "channel", id: existing.id, name: existing.name },
+    });
     revalidatePath("/channels");
     revalidatePath("/webhooks");
   });
@@ -319,7 +347,7 @@ export async function regenerateChannelPublicId(channelId: string): Promise<Acti
 
     const existing = await prisma.channel.findFirst({
       where: { id: channelId, organizationId: orgId, type: "sse", deletedAt: null },
-      select: { id: true },
+      select: { id: true, name: true },
     });
     if (!existing) throw new UserError("Channel not found");
 
@@ -328,7 +356,12 @@ export async function regenerateChannelPublicId(channelId: string): Promise<Acti
       data: { publicId: generatePublicId() },
       select: { publicId: true },
     });
-    void reportAdminAction(session.user.id, "channel.public_id.regenerate", `channel:${existing.id}`);
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "channel.public_id.regenerate",
+      target: { type: "channel", id: existing.id, name: existing.name },
+    });
     revalidatePath(`/channels/${existing.id}/edit`);
     return channel.publicId;
   });

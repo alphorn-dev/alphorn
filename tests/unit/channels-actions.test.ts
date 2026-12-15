@@ -28,7 +28,7 @@ vi.mock("@/lib/auth/server", () => {
     requireAdminOrOwner: vi.fn(async () => ({ session, orgId: "org1" })),
   };
 });
-vi.mock("@/lib/security", () => ({ reportAdminAction: vi.fn() }));
+vi.mock("@/lib/audit", () => ({ recordAudit: vi.fn() }));
 vi.mock("@/lib/billing/subscription", () => ({ getOrgLimits: vi.fn(async () => null) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 

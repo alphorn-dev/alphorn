@@ -50,4 +50,21 @@ describe("free project limit (hosted)", () => {
     for (let i = 0; i < 3; i++) await create(headers);
     await expect(create(headers)).rejects.toMatchObject({ status: "FORBIDDEN" });
   });
+
+  // Better Auth accepts role lists and stores "owner,member", which no exact role check matches.
+  it.each([[["owner", "member"]], ["owner,member"], ["superuser"]])("refuses the role %j", async (role) => {
+    const headers = await signUp();
+    const org = await create(headers);
+    const member = await prisma.member.findFirstOrThrow({ where: { organizationId: org!.id } });
+
+    await expect(
+      auth.api.updateMemberRole({ headers, body: { organizationId: org!.id, memberId: member.id, role } }),
+    ).rejects.toMatchObject({ status: "BAD_REQUEST" });
+    await expect(
+      auth.api.createInvitation({ headers, body: { organizationId: org!.id, email: "i@example.com", role: role as "member" } }),
+    ).rejects.toMatchObject({ status: "BAD_REQUEST" });
+
+    expect((await prisma.member.findUniqueOrThrow({ where: { id: member.id } })).role).toBe("owner");
+    expect(await prisma.invitation.count()).toBe(0);
+  });
 });

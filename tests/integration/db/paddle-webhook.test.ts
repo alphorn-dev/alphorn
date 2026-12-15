@@ -152,6 +152,20 @@ describe("Paddle webhook", () => {
     expect(await prisma.paddleEvent.count({ where: { id: event.event_id } })).toBe(1);
   });
 
+  it("leaves a manual enterprise plan alone, but takes over once that plan has ended", async () => {
+    await prisma.subscription.update({ where: { organizationId: orgId }, data: { plan: "enterprise" } });
+    await deliver(subscriptionEvent("subscription.created"));
+    expect((await subscription()).plan).toBe("enterprise");
+
+    // Ended, the hourly job has not written "free" yet: the purchase must not be dropped.
+    await prisma.subscription.update({
+      where: { organizationId: orgId },
+      data: { manualPlanExpiresAt: new Date(Date.now() - 1000) },
+    });
+    await deliver(subscriptionEvent("subscription.created"));
+    expect(await subscription()).toMatchObject({ plan: "pro", paddleSubscriptionId: "sub_test" });
+  });
+
   it("refuses a subscription without a known plan price instead of downgrading to free", async () => {
     await deliver(subscriptionEvent("subscription.created"));
     expect((await subscription()).plan).toBe("pro");

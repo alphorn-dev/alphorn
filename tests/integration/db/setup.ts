@@ -29,7 +29,7 @@ beforeEach(async () => {
   // invitations, invite links) and every user-scoped row (sessions,
   // accounts, two-factor records).
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "Organization", "User", "Verification", "RateLimit", "PaddleEvent", "SubscriptionEvent" RESTART IDENTITY CASCADE',
+    'TRUNCATE "Organization", "User", "Verification", "RateLimit", "PaddleEvent", "SubscriptionEvent", "AdminAction" RESTART IDENTITY CASCADE',
   );
 
   const boss = await getQueue();

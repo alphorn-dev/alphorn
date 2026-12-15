@@ -1,5 +1,6 @@
 "use server";
 
+import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/db";
 import {
   requireSession,
@@ -12,7 +13,8 @@ import { hasLiveSubscription } from "@/lib/billing/subscription";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
-import { reportAdminAction, requestContext, security } from "@/lib/security";
+import { requestContext, security } from "@/lib/security";
+import { recordAudit } from "@/lib/audit";
 import { z } from "zod";
 import { idSchema } from "@/lib/schemas";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
@@ -33,7 +35,7 @@ export async function updateOrgSettings(data: {
   failureNotificationChannelId: string | null;
 }): Promise<ActionResult> {
   return runAction(async () => {
-    const { orgId } = await requireAdminOrOwner();
+    const { session, orgId } = await requireAdminOrOwner();
     const { failureNotificationChannelId: channelId } = orgSettingsSchema.parse(data);
 
     let failureNotificationChannelId: string | null = null;
@@ -50,6 +52,10 @@ export async function updateOrgSettings(data: {
       failureNotificationChannelId = channel.id;
     }
 
+    const before = await prisma.organizationSettings.findUnique({
+      where: { organizationId: orgId },
+      select: { failureNotificationChannelId: true },
+    });
     await prisma.organizationSettings.upsert({
       where: { organizationId: orgId },
       create: {
@@ -61,6 +67,15 @@ export async function updateOrgSettings(data: {
       },
     });
 
+    if ((before?.failureNotificationChannelId ?? null) !== failureNotificationChannelId) {
+      await recordAudit({
+        orgId,
+        actor: { type: "user", userId: session.user.id },
+        action: "project.settings.update",
+        target: { type: "project", id: orgId },
+        metadata: { changed: ["failureNotificationChannelId"] },
+      });
+    }
     revalidatePath("/settings");
   });
 }
@@ -90,17 +105,29 @@ export async function getProjectName() {
 
 export async function updateProjectName(name: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { orgId } = await requireAdminOrOwner();
+    const { session, orgId } = await requireAdminOrOwner();
 
     const trimmed = z.string().max(1000).parse(name).trim();
     if (!trimmed) throw new UserError("Project name cannot be empty");
     if (trimmed.length > 100) throw new UserError("Project name is too long");
 
+    const { name: from } = await prisma.organization.findUniqueOrThrow({
+      where: { id: orgId },
+      select: { name: true },
+    });
+    if (from === trimmed) return;
     await prisma.organization.update({
       where: { id: orgId },
       data: { name: trimmed },
     });
 
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "project.rename",
+      target: { type: "project", id: orgId, name: trimmed },
+      metadata: { from, to: trimmed },
+    });
     revalidatePath("/settings");
   });
 }
@@ -130,7 +157,16 @@ export async function deleteProject(): Promise<ActionResult> {
     }
 
     await prisma.organization.delete({ where: { id: orgId } });
-    void reportAdminAction(session.user.id, "project.delete", `organization:${orgId}`, "high");
+    // Not audited: the project's audit rows cascade away with it. The log line is the record
+    // that remains, also without Pulseward.
+    logger.info({ component: "settings", orgId, userId: session.user.id }, "Project deleted");
+    void security.adminAction({
+      userId: session.user.id,
+      action: "project.delete",
+      target: `organization:${orgId}`,
+      severity: "high",
+      ...(await requestContext()),
+    });
 
     // Session.activeOrganizationId has no FK to Organization, so deletion leaves
     // a dangling reference. Point the session at another org the user belongs
@@ -160,6 +196,12 @@ export async function updateRequireTwoFactor(requireTwoFactorArg: boolean): Prom
       throw new UserError("Only owners and admins can change security settings");
     }
 
+    const current = await prisma.organizationSettings.findUnique({
+      where: { organizationId: orgId },
+      select: { requireTwoFactor: true },
+    });
+    if ((current?.requireTwoFactor ?? false) === requireTwoFactor) return;
+
     if (requireTwoFactor) {
       const satisfies = await currentUserSatisfies2FA();
       if (!satisfies) {
@@ -180,12 +222,18 @@ export async function updateRequireTwoFactor(requireTwoFactorArg: boolean): Prom
       },
     });
 
-    void reportAdminAction(
-      session.user.id,
-      requireTwoFactor ? "project.require_2fa.enable" : "project.require_2fa.disable",
-      `organization:${orgId}`,
-      requireTwoFactor ? "medium" : "high",
-    );
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "project.require_2fa.update",
+      target: { type: "project", id: orgId },
+      metadata: { enabled: requireTwoFactor },
+      severity: requireTwoFactor ? "medium" : "high",
+      pulseward: {
+        action: requireTwoFactor ? "project.require_2fa.enable" : "project.require_2fa.disable",
+        target: `organization:${orgId}`,
+      },
+    });
     revalidatePath("/settings");
   });
 }

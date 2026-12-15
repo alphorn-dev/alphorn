@@ -19,6 +19,8 @@ export function limitsForSubscription(
     | "overrideChannelLimit"
     | "overrideRetentionDays"
     | "purchasedPacks"
+    | "manualPlanExpiresAt"
+    | "paddleSubscriptionId"
   >,
 ): EffectiveLimits {
   return resolveEffectiveLimits(
@@ -40,10 +42,17 @@ export function limitsForSubscription(
  * subscription keeps its plan until `currentPeriodEnd`. past_due keeps the
  * plan: Paddle is still retrying the payment, and dropping to free would make
  * enforcePlanLimits disable resources that nothing re-enables once it succeeds.
+ * A manually set plan past its end date is free at once, before the hourly
+ * worker job (src/worker/plan-expiry.ts) writes it; never for a Paddle row.
+ * The two fields are optional only for callers that read no manual plans.
  */
 export function effectivePlan(
-  sub: Pick<Subscription, "plan" | "status" | "currentPeriodEnd">,
+  sub: Pick<Subscription, "plan" | "status" | "currentPeriodEnd"> &
+    Partial<Pick<Subscription, "manualPlanExpiresAt" | "paddleSubscriptionId">>,
 ): string {
+  if (sub.manualPlanExpiresAt && !sub.paddleSubscriptionId && sub.manualPlanExpiresAt.getTime() <= Date.now()) {
+    return "free";
+  }
   if (sub.status === "active" || sub.status === "trialing" || sub.status === "past_due") {
     return sub.plan;
   }
@@ -162,6 +171,8 @@ type QuotaSubscription = Pick<
   | "overrideRetentionDays"
   | "purchasedPacks"
   | "currentPeriodStart"
+  | "manualPlanExpiresAt"
+  | "paddleSubscriptionId"
 >;
 
 // Variant used by the webhook hot path: caller has already loaded the

@@ -1,7 +1,8 @@
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { DeliveryRetryError, handleDelivery, type DeliveryJobData } from "./deliver";
 import { startSweep } from "./sweep";
-import { startRetentionSweep } from "./retention";
+import { startAuditRetention, startRetentionSweep } from "./retention";
+import { startPlanExpiry } from "./plan-expiry";
 import type { Job } from "pg-boss";
 import { logger } from "@/lib/logger";
 
@@ -51,6 +52,8 @@ export async function startWorker() {
 
   startSweep();
   startRetentionSweep();
+  startAuditRetention();
+  startPlanExpiry();
 
   logger.info({ component: "worker", concurrency }, "Worker started");
 }

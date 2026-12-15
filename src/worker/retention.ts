@@ -56,6 +56,8 @@ export function startRetentionSweep() {
               overrideChannelLimit: true,
               overrideRetentionDays: true,
               purchasedPacks: true,
+              manualPlanExpiresAt: true,
+              paddleSubscriptionId: true,
             },
           },
         },
@@ -110,6 +112,31 @@ export function startRetentionSweep() {
   }
 
   // Run immediately, then every hour
+  sweep();
+  setInterval(sweep, SWEEP_INTERVAL_MS);
+}
+
+const AUDIT_RETENTION_DAYS = 365;
+
+/** Audit rows and the operator log (AdminAction) live for a fixed year on hosted and self-hosted alike, so this is not billing-gated. */
+export function startAuditRetention() {
+  async function sweep() {
+    try {
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - AUDIT_RETENTION_DAYS);
+      const { count } = await prisma.auditLog.deleteMany({ where: { createdAt: { lt: cutoff } } });
+      if (count > 0) {
+        logger.info({ component: "retention", deleted: count }, "Swept old audit log rows");
+      }
+      const admin = await prisma.adminAction.deleteMany({ where: { createdAt: { lt: cutoff } } });
+      if (admin.count > 0) {
+        logger.info({ component: "retention", deleted: admin.count }, "Swept old admin action rows");
+      }
+    } catch (err) {
+      logger.error({ component: "retention", err }, "Audit log retention failed");
+    }
+  }
+
   sweep();
   setInterval(sweep, SWEEP_INTERVAL_MS);
 }

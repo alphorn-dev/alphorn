@@ -9,6 +9,7 @@ import { hasSecondFactor, REAUTH_MS } from "@/lib/auth/second-factor";
 import { APIError } from "better-auth/api";
 import { hasLiveSubscription } from "@/lib/billing/subscription";
 import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
+import { recordAudit } from "@/lib/audit";
 import { requestContext, security } from "@/lib/security";
 import {
   validateEmailChangeRequest,
@@ -194,10 +195,10 @@ export async function deleteAccount(passwordArg?: string): Promise<ActionResult<
       );
     }
 
-    await prisma.$transaction(async (tx) => {
+    const left = await prisma.$transaction(async (tx) => {
       const memberships = await tx.member.findMany({
         where: { userId },
-        select: { organizationId: true },
+        select: { organizationId: true, role: true },
       });
 
       const orgIds = memberships.map((m) => m.organizationId);
@@ -242,7 +243,19 @@ export async function deleteAccount(passwordArg?: string): Promise<ActionResult<
       // index entries); Prisma's 5s default aborts that for large projects.
       // ponytail: one long transaction; batch-purge messages first if 2 min
       // ever isn't enough.
+      return memberships.filter((m) => !soleOrgIds.includes(m.organizationId));
     }, { timeout: 120_000 });
+
+    // The shared projects lost a member: their admins see it in the audit log.
+    for (const m of left) {
+      await recordAudit({
+        orgId: m.organizationId,
+        actor: { type: "user", userId, deleted: true },
+        action: "member.leave",
+        target: { type: "user", id: userId, name: session.user.name },
+        metadata: { role: m.role },
+      });
+    }
     return { ok: true };
   });
 }
