@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { randomBytes } from "crypto";
 import { encryptJson } from "@/lib/crypto/secrets";
 import { prisma } from "@/lib/db";
-import { handleDelivery } from "@/worker/deliver";
+import { DELIVERY_QUEUE, getQueue } from "@/lib/queue";
+import { handleDelivery, type DeliveryJobData } from "@/worker/deliver";
 import { createDeliveryFixture } from "../helpers/factories";
 import {
   setTestChannelAtMostOnce,
@@ -145,5 +146,57 @@ describe("handleDelivery - worker integration", () => {
 
     const [call] = testChannelCalls();
     expect(call!.context.trace).toEqual(trace);
+  });
+
+  it("records an error that contains a NUL byte", async () => {
+    const { deliveryId } = await createDeliveryFixture();
+    setTestChannelBehavior({ kind: "permanent", message: "error 400: b\0a\0d" });
+
+    await handleDelivery({ deliveryId });
+
+    expect(await getDelivery(deliveryId)).toMatchObject({ status: "FAILED", lastError: "error 400: bad" });
+  });
+
+  it("reschedules a throttled burst once per delivery and sends each at its slot", async () => {
+    // Telegram's cap is 20 per minute.
+    const { deliveryId, messageId, channelId } = await createDeliveryFixture({ channelType: "telegram" });
+    const more = await prisma.delivery.createManyAndReturn({
+      data: Array.from({ length: 44 }, () => ({ messageId, channelId })),
+    });
+    const ids = [deliveryId, ...more.map((d) => d.id)];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
+    try {
+      await prisma.channel.update({ where: { id: channelId }, data: { config: { botToken: "t", chatId: "1" } } });
+      const start = Date.now();
+      for (const id of ids) await handleDelivery({ deliveryId: id });
+      expect(fetchMock).toHaveBeenCalledTimes(20);
+
+      const boss = await getQueue();
+      const jobs = await boss.findJobs<DeliveryJobData>(DELIVERY_QUEUE, { queued: true });
+      expect(jobs).toHaveLength(25);
+      expect(jobs.every((j) => j.groupId === channelId)).toBe(true);
+
+      const waiting = await prisma.delivery.findMany({ where: { status: "PENDING" } });
+      expect(waiting).toHaveLength(25);
+      for (const row of waiting) {
+        expect(row.attempts).toBe(0);
+        const slot = jobs.find((j) => j.data.deliveryId === row.id)!.data.slot!;
+        expect(row.updatedAt.getTime()).toBe(slot);
+        expect(slot).toBeGreaterThan(start + 55_000);
+      }
+
+      // At its slot, every job sends right away and queues nothing new.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      for (const job of jobs) {
+        vi.setSystemTime(job.data.slot!);
+        await handleDelivery(job.data);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(45);
+      expect(await prisma.delivery.count({ where: { status: "DELIVERED" } })).toBe(45);
+      expect(await boss.findJobs(DELIVERY_QUEUE, { queued: true })).toHaveLength(25);
+    } finally {
+      vi.useRealTimers();
+      fetchMock.mockRestore();
+    }
   });
 });

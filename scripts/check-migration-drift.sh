@@ -10,7 +10,7 @@
 # Usage: DATABASE_URL must point at a database with all migrations applied.
 set -eu
 
-ALLOWED='Delivery_pending_sweep_idx'   # partial index, init migration
+ALLOWED='^$'   # nothing at the moment; name the object here, e.g. a partial index
 
 diff=$(npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script)
 unexpected=$(printf '%s\n' "$diff" | grep -E '^(ALTER|CREATE|DROP)' | grep -vE "$ALLOWED" || true)

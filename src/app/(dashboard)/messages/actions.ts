@@ -54,19 +54,20 @@ const messageFiltersSchema = z.object({
   size: z.string().max(10).optional(),
 });
 
+// Counting every match of a large project would read all of them on each page view.
+const COUNT_CAP = 10_000;
+
 export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
   const session = await requireSession();
   const filters = messageFiltersSchema.parse(rawFilters);
   const orgId = session.session.activeOrganizationId;
   const pageSize = parsePageSize(filters.size);
-  if (!orgId) return { messages: [], total: 0, page: 1, pageSize };
+  if (!orgId) return { messages: [], total: 0, totalCapped: false, page: 1, pageSize };
 
   // Capped so a crafted ?page= cannot force a huge OFFSET scan.
-  const page = Math.min(10_000, Math.max(1, parseInt(filters.page ?? "1", 10) || 1));
+  const page = Math.min(COUNT_CAP / pageSize, Math.max(1, parseInt(filters.page ?? "1", 10) || 1));
 
-  const where: Prisma.MessageWhereInput = {
-    webhook: { organizationId: orgId },
-  };
+  const where: Prisma.MessageWhereInput = { organizationId: orgId };
 
   if (filters.tag) {
     where.AND = filters.tag.map((t) => ({ tags: { has: t } }));
@@ -115,7 +116,7 @@ export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
     };
   }
 
-  const [messages, total] = await Promise.all([
+  const [messages, count] = await Promise.all([
     prisma.message.findMany({
       where,
       // Only the columns the messages table renders - omit the payload JSONB
@@ -140,16 +141,17 @@ export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
-    prisma.message.count({ where }),
+    prisma.message.count({ where, take: COUNT_CAP + 1 }),
   ]);
 
-  return { messages, total, page, pageSize };
+  return { messages, total: Math.min(count, COUNT_CAP), totalCapped: count > COUNT_CAP, page, pageSize };
 }
 
-// The tag filter only needs recently-seen tags, so bound the DISTINCT unnest to
-// this window instead of scanning the org's entire Message history (no index
-// helps this aggregate; the time bound is what keeps it cheap).
+// The tag filter only needs recently-seen tags, so bound the unnest to this
+// window instead of scanning the org's entire Message history. Tags can hold
+// unique values (ids, hosts): only the most used ones are worth a checkbox.
 const TAG_WINDOW_DAYS = 30;
+const TAG_LIMIT = 200;
 
 export async function getAllTagsForOrg(): Promise<string[]> {
   const session = await requireSession();
@@ -158,15 +160,14 @@ export async function getAllTagsForOrg(): Promise<string[]> {
 
   const since = new Date(Date.now() - TAG_WINDOW_DAYS * 24 * 60 * 60 * 1000);
   const rows = await prisma.$queryRaw<{ tag: string }[]>`
-    SELECT DISTINCT unnest("Message"."tags") AS tag
-    FROM "Message"
-    JOIN "Webhook" ON "Message"."webhookId" = "Webhook"."id"
-    WHERE "Webhook"."organizationId" = ${orgId}
-      AND "Message"."createdAt" >= ${since}
-    ORDER BY tag ASC
+    SELECT tag FROM "Message", unnest("tags") AS tag
+    WHERE "organizationId" = ${orgId} AND "createdAt" >= ${since}
+    GROUP BY tag
+    ORDER BY COUNT(*) DESC, tag ASC
+    LIMIT ${TAG_LIMIT}
   `;
 
-  return rows.map((r) => r.tag);
+  return rows.map((r) => r.tag).sort((a, b) => a.localeCompare(b));
 }
 
 export async function getMessageById(id: string) {
@@ -216,7 +217,7 @@ export async function resendDelivery(deliveryId: string): Promise<ActionResult> 
     });
 
     const queue = await getQueue();
-    await queue.send(DELIVERY_QUEUE, { deliveryId: delivery.id });
+    await queue.send(DELIVERY_QUEUE, { deliveryId: delivery.id }, { group: { id: delivery.channelId } });
   });
 }
 
@@ -232,20 +233,22 @@ export async function resendFailedDeliveries(messageId: string): Promise<ActionR
         channel: { organizationId: orgId },
         status: { in: ["FAILED", "STALE"] },
       },
-      select: { id: true, createdAt: true },
+      select: { id: true, channelId: true, createdAt: true },
     });
     // Same window as resendDelivery: the worker skips older rows.
-    const ids = failed.filter((d) => isWithinRetryWindow(d.createdAt)).map((d) => d.id);
-    if (ids.length === 0) throw new UserError("No failed deliveries can be resent");
+    const resend = failed.filter((d) => isWithinRetryWindow(d.createdAt));
+    if (resend.length === 0) throw new UserError("No failed deliveries can be resent");
 
     await prisma.delivery.updateMany({
-      where: { id: { in: ids }, channel: { organizationId: orgId }, status: { in: ["FAILED", "STALE"] } },
+      where: { id: { in: resend.map((d) => d.id) }, channel: { organizationId: orgId }, status: { in: ["FAILED", "STALE"] } },
       data: { status: "PENDING", lastError: null },
     });
 
     const queue = await getQueue();
-    await Promise.all(ids.map((deliveryId) => queue.send(DELIVERY_QUEUE, { deliveryId })));
-    return ids.length;
+    await Promise.all(
+      resend.map((d) => queue.send(DELIVERY_QUEUE, { deliveryId: d.id }, { group: { id: d.channelId } })),
+    );
+    return resend.length;
   });
 }
 
@@ -375,11 +378,19 @@ export async function sendTestMessage(
   return { ok: true, messageId };
 }
 
+const STATS_WINDOW_DAYS = 30;
+
 export async function getDashboardStats() {
+  // Whole UTC days, as the message list's `from` filter counts them.
+  const since = new Date(Date.now() - STATS_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  since.setUTCHours(0, 0, 0, 0);
+  const from = since.toISOString().slice(0, 10);
+
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;
   if (!orgId) {
     return {
+      from,
       totalMessages: 0,
       totalDeliveries: 0,
       deliveredCount: 0,
@@ -393,7 +404,7 @@ export async function getDashboardStats() {
 
   const [totalMessages, deliveryCountsRaw, recentMessages, webhook, channel, link] = await Promise.all([
     prisma.message.count({
-      where: { webhook: { organizationId: orgId } },
+      where: { organizationId: orgId, createdAt: { gte: since } },
     }),
     prisma.$queryRaw<
       {
@@ -411,9 +422,10 @@ export async function getDashboardStats() {
       FROM "Delivery"
       JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
       WHERE "Channel"."organizationId" = ${orgId}
+        AND "Delivery"."createdAt" >= ${since}
     `,
     prisma.message.findMany({
-      where: { webhook: { organizationId: orgId } },
+      where: { organizationId: orgId },
       // Recent-messages card only shows title/webhook/status/time - omit the
       // payload JSONB and unused Delivery fields.
       select: recentMessageSelect,
@@ -436,6 +448,7 @@ export async function getDashboardStats() {
   const pendingCount = counts ? Number(counts.pending) : 0;
 
   return {
+    from,
     totalMessages,
     totalDeliveries: deliveredCount + failedCount + staleCount + pendingCount,
     deliveredCount,

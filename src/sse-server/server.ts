@@ -9,6 +9,7 @@ import {
   publish,
 } from "../lib/sse/connection-registry";
 import { formatSseComment, formatSseEvent } from "../lib/sse/format";
+import { getMaxBufferedBytes, getPublishBodyLimit } from "../lib/sse/limits";
 import { clientIp } from "../lib/http/client-ip";
 import type { Notification } from "../channels/types";
 import type { SseConfig } from "../lib/sse/format";
@@ -24,7 +25,6 @@ export const logger = pino({
 });
 
 const KEEPALIVE_INTERVAL_MS = 30_000;
-const MAX_BODY_BYTES = 1024 * 1024; // 1MB
 
 // /stream/<id> when a proxy strips the prefix, /api/stream/<id> when it
 // forwards the public path unchanged.
@@ -63,8 +63,19 @@ export function createSseServer(internalSecret: string): Server {
         return;
       }
 
+      // Disconnected during the lookup: "close" has already fired, so nothing
+      // would ever remove the connection again.
+      if (req.destroyed) return;
+
       const sseWriter = {
         write(chunk: string) {
+          if (res.writableLength > getMaxBufferedBytes()) {
+            logger.info({ channelId: channel.id }, "SSE client too slow, disconnecting");
+            removeConnection(publicId, sseWriter);
+            // Not res.end(): that would wait for the client to read the backlog.
+            req.socket.destroy();
+            return;
+          }
           res.write(chunk);
         },
         close() {
@@ -125,10 +136,13 @@ export function createSseServer(internalSecret: string): Server {
       }
 
       const streamKey = decodeURIComponent(publishMatch[1]);
-      let body = "";
+      const maxBodyBytes = getPublishBodyLimit();
+      const chunks: Buffer[] = [];
+      let received = 0;
       for await (const chunk of req) {
-        body += chunk;
-        if (body.length > MAX_BODY_BYTES) {
+        chunks.push(chunk);
+        received += chunk.length;
+        if (received > maxBodyBytes) {
           res.writeHead(413);
           res.end("Payload too large");
           return;
@@ -137,7 +151,7 @@ export function createSseServer(internalSecret: string): Server {
 
       let payload: { notification: Notification; config: SseConfig };
       try {
-        payload = JSON.parse(body);
+        payload = JSON.parse(Buffer.concat(chunks).toString());
       } catch {
         res.writeHead(400);
         res.end("Invalid JSON");

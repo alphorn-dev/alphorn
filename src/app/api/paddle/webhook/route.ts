@@ -269,7 +269,7 @@ async function dispatch(tx: Tx, event: EventEntity): Promise<PackChange | undefi
  * The org claimed in checkout customData, if it can be trusted. The browser
  * sets customData, so a claim counts only when it carries our signature for
  * this customer (handed to an admin of that org by the billing actions) or when that org is
- * already bound to this event's Paddle customer (subscriptions from before
+ * the only one bound to this event's Paddle customer (subscriptions from before
  * signing existed). `refused` is the claimed org id when a claim was ignored.
  */
 async function trustedCustomDataOrg(
@@ -284,11 +284,7 @@ async function trustedCustomDataOrg(
     if (verifyCheckoutSignature(claimed, customerId, fields?.organizationSignature)) {
       return { orgId: claimed, refused: null };
     }
-    const bound = await tx.subscription.findUnique({
-      where: { organizationId: claimed },
-      select: { paddleCustomerId: true },
-    });
-    if (bound?.paddleCustomerId === customerId) return { orgId: claimed, refused: null };
+    if ((await onlyOrgOfCustomer(tx, customerId)) === claimed) return { orgId: claimed, refused: null };
   }
   return { orgId: null, refused: claimed };
 }

@@ -17,6 +17,7 @@ import {
 } from "./email-change-validation";
 import { z } from "zod";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
+import { deleteMessagesBefore } from "@/worker/retention";
 
 const passwordSchema = z.string().max(1024);
 const newEmailSchema = z.string().trim().max(254).pipe(z.email("Enter a valid email address"));
@@ -163,37 +164,58 @@ export async function deleteAccount(passwordArg?: string): Promise<ActionResult<
       return { ok: false, reason: "second_factor_required" };
     }
 
-    // Deleting the user cascades its Member rows, so a shared project where it
-    // is the only owner would be left ownerless.
-    const soleOwnerOfShared = await prisma.member.findMany({
-      where: {
-        userId,
-        role: "owner",
-        organization: {
-          members: {
-            some: { userId: { not: userId } },
-            none: { userId: { not: userId }, role: "owner" },
+    /** Throws when the account can't be deleted, else returns the projects that go with it. */
+    const checkDeletable = async () => {
+      // Deleting the user cascades its Member rows, so a shared project where it
+      // is the only owner would be left ownerless.
+      const soleOwnerOfShared = await prisma.member.findMany({
+        where: {
+          userId,
+          role: "owner",
+          organization: {
+            members: {
+              some: { userId: { not: userId } },
+              none: { userId: { not: userId }, role: "owner" },
+            },
           },
         },
-      },
-      select: { organization: { select: { name: true } } },
-    });
-    if (soleOwnerOfShared.length > 0) {
-      const names = soleOwnerOfShared.map((m) => m.organization.name).join(", ");
-      throw new UserError(`Transfer ownership of ${names} before deleting your account.`);
-    }
+        select: { organization: { select: { name: true } } },
+      });
+      if (soleOwnerOfShared.length > 0) {
+        const names = soleOwnerOfShared.map((m) => m.organization.name).join(", ");
+        throw new UserError(`Transfer ownership of ${names} before deleting your account.`);
+      }
 
-    // Sole-member projects are deleted with the account (below), so the same
-    // guard as deleteProject() applies to them.
-    const soleOwned = await prisma.member.findMany({
-      where: { userId, organization: { members: { every: { userId } } } },
-      select: { organizationId: true },
-    });
-    if (await hasLiveSubscription(soleOwned.map((m) => m.organizationId))) {
-      throw new UserError(
-        "Cancel the subscription of your project in Billing before deleting your account.",
-      );
-    }
+      // Sole-member projects are deleted with the account (below), so the same
+      // guard as deleteProject() applies to them.
+      const soleOwned = await prisma.member.findMany({
+        where: { userId, organization: { members: { every: { userId } } } },
+        select: { organizationId: true },
+      });
+      const soleOrgIds = soleOwned.map((m) => m.organizationId);
+      if (await hasLiveSubscription(soleOrgIds)) {
+        throw new UserError(
+          "Cancel the subscription of your project in Billing before deleting your account.",
+        );
+      }
+      return soleOrgIds;
+    };
+
+    // The messages of these projects are deleted in batches first, as one cascade over all of
+    // them does not fit into the transaction below. That can take minutes, and someone who joins
+    // meanwhile would keep a project without its messages. So close the ways in, then look again
+    // who is a member: an accept that was faster shows up here, a later one fails.
+    const closing = await checkDeletable();
+    await prisma.$transaction([
+      prisma.inviteLink.deleteMany({ where: { organizationId: { in: closing }, usedAt: null } }),
+      prisma.invitation.deleteMany({ where: { organizationId: { in: closing }, status: "pending" } }),
+    ]);
+    const purging = await checkDeletable();
+    // Webhooks stay on, the cascade takes what arrives meanwhile. When this request is cut off,
+    // the account and its projects are still there, and deleting it again continues.
+    if (purging.length > 0) await deleteMessagesBefore(purging, new Date());
+    // Again: a checkout can complete during the purge, and the user can invite someone.
+    await checkDeletable();
 
     const left = await prisma.$transaction(async (tx) => {
       const memberships = await tx.member.findMany({
@@ -238,11 +260,10 @@ export async function deleteAccount(passwordArg?: string): Promise<ActionResult<
 
       // Delete the user - cascades: Sessions, Accounts, TwoFactors,
       // remaining Members, Invitations, InviteLinks
-      await tx.user.delete({ where: { id: userId } });
-      // The org cascade deletes every Message and Delivery (plus their GIN
-      // index entries); Prisma's 5s default aborts that for large projects.
-      // ponytail: one long transaction; batch-purge messages first if 2 min
-      // ever isn't enough.
+      // (deleteMany: a second attempt running in parallel may have been faster).
+      await tx.user.deleteMany({ where: { id: userId } });
+      // The messages are purged above, but the cascade over what is left (new
+      // messages, audit log) can still take longer than Prisma's 5s default.
       return memberships.filter((m) => !soleOrgIds.includes(m.organizationId));
     }, { timeout: 120_000 });
 

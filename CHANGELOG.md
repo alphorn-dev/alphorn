@@ -18,6 +18,14 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **A JSON array is accepted as a batch**: a webhook body that is an array of objects creates one notification per item (at most 20 per request), each with its own title, filters and deliveries, and each counting against the message quota (a batch that does not fit into what is left of it is rejected with `429`). The response then lists the ids as `messageIds`; a single object still answers with `messageId`. A declared JSON array used to be rejected with `400`, and one sent without a JSON content type (`curl -d`) used to be stored as text. If one item is invalid, the whole request is rejected.
 - **Web3 sources are recognized**: Moralis Streams (EVM, Bitcoin and Solana), Tenderly alerts, Safe (multisig transactions, owner and threshold changes), thirdweb (Bridge, onramp and Engine v2), Coinbase CDP, Helius (Solana, enhanced and raw webhooks; each transaction of a delivery becomes a notification of its own) and BTCPay Server.
 
+### Changed
+
+- **The dashboard counts the last 30 days** instead of all time, and its cards open the matching messages.
+- **Large message lists stop counting at 10,000**: they show "10,000+" and page up to there. Use the date filter to reach older messages. The tag filter offers the 200 most used tags of the last 30 days.
+- **Pages with deliveries in progress refresh less often**: every 5 seconds for the first minute, then every 30 seconds, and not at all in a background tab.
+- **Expired data is cleaned up automatically, also on self-hosted instances**: an hourly job deletes sessions 7 days and invite links 90 days after they expire, hourly usage counters after 400 days, and deleted webhooks and channels after 400 days once they have no messages or deliveries left. Messages are not affected: self-hosted instances still keep them forever.
+- **The database is migrated in batches on the first start**: every stored message gets its project id, so an instance with millions of messages takes a few minutes to start once. In a rolling upgrade, instances of the previous version keep working meanwhile.
+
 ### Fixed
 
 - **OpenAI and Perplexity webhooks are no longer shown as Stripe events**: both send an `object: "event"` envelope, which the Stripe detection claimed when no Stripe signature header was present. The same holds for any other service that uses this envelope.
@@ -36,6 +44,17 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **A person is a member of a project only once**: someone already in a project could join it again through an email invitation, and removing them once left their access. Existing duplicates are merged when you upgrade, keeping the highest role (owner, then admin, then member). Check your member list if you removed or demoted someone who still had access.
 - **An invite link is not used up by a member who opens it**: it stays valid for the person it was meant for.
 - **Hosted billing (only with Paddle configured)**: one person can now pay for several projects; the second one was charged but not activated. A subscription cancelled with immediate effect ends at once and no longer blocks a new one. After a failed payment, the Billing page asks for a new payment method instead of offering an upgrade that did nothing. Message packs bought right at a renewal are kept, and a paused subscription can no longer buy one. A cancellation of another subscription no longer touches a manually set enterprise plan, and instance admins can set a plan again once a Paddle subscription has ended. The Paddle API key now also needs the `customer.read` and `customer.write` permissions.
+- **Messages, dashboard and metrics stay fast in large projects**: they read the newest messages from an index instead of sorting the whole history, and one metrics page no longer takes all database connections from incoming webhooks.
+- **Fewer database connections per process**: about 17 instead of 22 with the default `DATABASE_POOL_SIZE`.
+- **One slow or hanging target no longer holds up all other channels**: a single channel uses at most a quarter of a worker's delivery slots (`WORKER_CONCURRENCY`, 5 of 20 by default).
+- **Rate-limited targets no longer use up retries**: when a target answers "429 Too Many Requests", Alphorn waits as long as its `Retry-After` asks (or backs off) and sends again, for up to 24 hours. Channels that hand an alert to an AI agent are still never retried.
+- **Large bursts to Slack, Discord, Telegram and Google Chat cause far less database load**: a delivery over the channel's rate limit is queued once for its send time instead of being retried every minute. If the backlog is too long to send within 24 hours, the delivery fails with a clear error.
+- **Waiting deliveries are no longer reported as "never picked up by a worker"**, and old errors are cleared once a delivery succeeds.
+- **A binary error response from a target no longer causes about 130 retries in 24 hours.**
+- **Very large projects and accounts can be deleted**: messages are removed in small batches first, so the deletion no longer runs into a time limit and rolls back. If it is interrupted, start it again and it continues.
+- **SSE clients that stop reading no longer use up server memory**: a client that falls more than 4 MB behind (4 times `WEBHOOK_MAX_BODY_BYTES` if you raised it) is disconnected and can reconnect.
+- **The standalone SSE server no longer locks a stream with "Too many connections"**: clients that disconnected while the stream was being opened were counted forever.
+- **The standalone SSE server delivers large notifications correctly**: payloads close to the 1 MB webhook limit were rejected, and non-ASCII characters in large payloads could be garbled. If you changed `WEBHOOK_MAX_BODY_BYTES`, set the same value on the SSE server.
 
 ### Security
 

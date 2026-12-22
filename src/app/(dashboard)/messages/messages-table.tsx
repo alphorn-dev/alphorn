@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { DeliveryBadges } from "@/components/delivery-badges";
@@ -39,6 +39,7 @@ import { PRIORITY_OPTIONS } from "@/lib/filter/labels";
 import { PriorityBadge } from "@/components/priority-badge";
 import type { MessageFilters } from "./actions";
 import { PAGE_SIZES } from "./query";
+import { useLiveRefresh } from "@/hooks/use-live-refresh";
 
 interface Message {
   id: string;
@@ -212,6 +213,7 @@ function parseSort(sort: string | undefined) {
 export function MessagesTable({
   messages,
   total,
+  totalCapped,
   page,
   pageSize,
   allTags,
@@ -221,6 +223,8 @@ export function MessagesTable({
 }: {
   messages: Message[];
   total: number;
+  /** There are more matches than `total`; paging ends there. */
+  totalCapped: boolean;
   page: number;
   pageSize: number;
   allTags: string[];
@@ -273,11 +277,7 @@ export function MessagesTable({
   const hasInFlight = messages.some((m) =>
     m.deliveries.some((d) => d.status === "PENDING" || d.status === "PROCESSING"),
   );
-  useEffect(() => {
-    if (!hasInFlight) return;
-    const interval = setInterval(() => router.refresh(), 5000);
-    return () => clearInterval(interval);
-  }, [hasInFlight, router]);
+  useLiveRefresh(hasInFlight);
 
   function clearAllFilters() {
     // Filters only: sorting and page size are view preferences.
@@ -536,7 +536,7 @@ export function MessagesTable({
       {messages.length > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted-foreground">
-            {total} message{total !== 1 ? "s" : ""}
+            {total.toLocaleString("en-US")}{totalCapped && "+"} message{total !== 1 ? "s" : ""}
             {totalPages > 1 && (
               <> &middot; page {page} of {totalPages}</>
             )}

@@ -21,7 +21,7 @@ async function project(name: string) {
     },
   });
   const message = await prisma.message.create({
-    data: { webhookId: webhook.id, title: "SECRET-title", message: "SECRET-body" },
+    data: { webhookId: webhook.id, organizationId: org.id, title: "SECRET-title", message: "SECRET-body" },
   });
   return { org, messageId: message.id };
 }

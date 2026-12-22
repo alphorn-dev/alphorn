@@ -29,7 +29,7 @@ async function setup() {
     },
   });
   await prisma.delivery.update({ where: { id: f.deliveryId }, data: { status: "FAILED", lastError: "boom A" } });
-  const b = await prisma.message.create({ data: { webhookId: f.webhookId, title: "B", message: "b" } });
+  const b = await prisma.message.create({ data: { webhookId: f.webhookId, organizationId: f.organizationId, title: "B", message: "b" } });
   await prisma.delivery.createMany({
     data: [
       { messageId: b.id, channelId: f.channelId, status: "DELIVERED" },

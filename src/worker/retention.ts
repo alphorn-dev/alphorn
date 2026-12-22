@@ -12,20 +12,26 @@ const DELETE_BATCH_SIZE = 1000;
  * Delete the orgs' messages older than `cutoff` (deliveries cascade) in small
  * batches, so a first run or a plan downgrade never becomes one huge DELETE
  * holding locks for minutes. SKIP LOCKED lets every worker instance run the
- * sweep at once without blocking each other on the same rows.
+ * sweep at once without blocking each other on the same rows. Rows locked at
+ * that moment stay for the next sweep, or for the cascade when the project is
+ * being deleted.
  */
 export async function deleteMessagesBefore(orgIds: string[], cutoff: Date): Promise<number> {
+  return inBatches(() => prisma.$executeRaw`
+    DELETE FROM "Message" WHERE "id" IN (
+      SELECT "id" FROM "Message"
+      WHERE "organizationId" = ANY(${orgIds}::text[]) AND "createdAt" < ${cutoff}
+      LIMIT ${DELETE_BATCH_SIZE}
+      FOR UPDATE SKIP LOCKED
+    )
+  `);
+}
+
+/** Repeats a delete limited to DELETE_BATCH_SIZE rows until it finds less than a full batch. */
+async function inBatches(deleteBatch: () => Promise<number>): Promise<number> {
   let total = 0;
   for (;;) {
-    const deleted = await prisma.$executeRaw`
-      DELETE FROM "Message" WHERE "id" IN (
-        SELECT m."id" FROM "Message" m
-        JOIN "Webhook" w ON w."id" = m."webhookId"
-        WHERE w."organizationId" = ANY(${orgIds}::text[]) AND m."createdAt" < ${cutoff}
-        LIMIT ${DELETE_BATCH_SIZE}
-        FOR UPDATE OF m SKIP LOCKED
-      )
-    `;
+    const deleted = await deleteBatch();
     total += deleted;
     if (deleted < DELETE_BATCH_SIZE) return total;
   }
@@ -118,7 +124,59 @@ export function startRetentionSweep() {
 
 const AUDIT_RETENTION_DAYS = 365;
 
-/** Audit rows and the operator log (AdminAction) live for a fixed year on hosted and self-hosted alike, so this is not billing-gated. */
+// Fixed periods, on hosted and self-hosted alike.
+const SESSION_GRACE_DAYS = 7; // after expiry
+const INVITE_LINK_GRACE_DAYS = 90; // after expiry (7 days after creation, used or not)
+// Longer than the 12 months the admin reports look back (usage per month, webhooks and channels
+// created per month including deleted ones). PaddleEvent stops an event from being applied twice,
+// and Paddle can replay events for 90 days.
+const HISTORY_DAYS = 400;
+
+function daysAgo(days: number): Date {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return date;
+}
+
+/**
+ * Rows nothing reads any more. Messages are not touched: a soft-deleted webhook or channel stays
+ * as long as it has messages or deliveries, which is forever where messages are kept forever.
+ */
+async function deleteExpiredRows() {
+  const limit = DELETE_BATCH_SIZE;
+  const history = daysAgo(HISTORY_DAYS);
+  const count = async (deleted: Promise<{ count: number }>) => (await deleted).count;
+
+  const sessions = await inBatches(() =>
+    count(prisma.session.deleteMany({ where: { expiresAt: { lt: daysAgo(SESSION_GRACE_DAYS) } }, limit })),
+  );
+  const inviteLinks = await inBatches(() =>
+    count(prisma.inviteLink.deleteMany({ where: { expiresAt: { lt: daysAgo(INVITE_LINK_GRACE_DAYS) } }, limit })),
+  );
+  const paddleEvents = await inBatches(() =>
+    count(prisma.paddleEvent.deleteMany({ where: { createdAt: { lt: history } }, limit })),
+  );
+  // Hosted deletes these after 62 days already (startRetentionSweep).
+  const usageCounters = await inBatches(() =>
+    count(prisma.usageCounter.deleteMany({ where: { hour: { lt: history } }, limit })),
+  );
+  // Raw SQL: NOT EXISTS looks up each row in the index of the large table.
+  const webhooks = await prisma.$executeRaw`
+    DELETE FROM "Webhook" w WHERE w."deletedAt" < ${history}
+      AND NOT EXISTS (SELECT 1 FROM "Message" m WHERE m."webhookId" = w."id")
+  `;
+  const channels = await prisma.$executeRaw`
+    DELETE FROM "Channel" c WHERE c."deletedAt" < ${history}
+      AND NOT EXISTS (SELECT 1 FROM "Delivery" d WHERE d."channelId" = c."id")
+  `;
+
+  const deleted = { sessions, inviteLinks, paddleEvents, usageCounters, webhooks, channels };
+  if (Object.values(deleted).some((n) => n > 0)) {
+    logger.info({ component: "retention", deleted }, "Swept expired rows");
+  }
+}
+
+/** Audit rows and the operator log (AdminAction) live for a fixed year on hosted and self-hosted alike, so this is not billing-gated. Also runs deleteExpiredRows(). */
 export function startAuditRetention() {
   async function sweep() {
     try {
@@ -134,6 +192,11 @@ export function startAuditRetention() {
       }
     } catch (err) {
       logger.error({ component: "retention", err }, "Audit log retention failed");
+    }
+    try {
+      await deleteExpiredRows();
+    } catch (err) {
+      logger.error({ component: "retention", err }, "Cleanup of expired rows failed");
     }
   }
 

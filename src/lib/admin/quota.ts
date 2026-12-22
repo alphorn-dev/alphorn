@@ -105,34 +105,33 @@ export async function getProjectsNearLimit(): Promise<NearLimitProject[]> {
     select: { id: true, name: true, subscription: { select: SUBSCRIPTION_FIELDS } },
   });
 
-  const rows = await Promise.all(
-    orgs.map(async (org): Promise<NearLimitProject | null> => {
-      const sub = org.subscription ?? FREE;
-      const limit = limitsForSubscription(sub).messages;
-      if (limit === null || !isNear(upperBound.get(org.id) ?? missing, limit)) return null;
+  // One after the other: hundreds of queries at once would take the pool from incoming webhooks.
+  const rows: NearLimitProject[] = [];
+  for (const org of orgs) {
+    const sub = org.subscription ?? FREE;
+    const limit = limitsForSubscription(sub).messages;
+    if (limit === null || !isNear(upperBound.get(org.id) ?? missing, limit)) continue;
 
-      const start = usagePeriodStart(sub);
-      const used = await countMessagesInPeriod(org.id, start);
-      if (!isNear(used, limit) || used === 0) return null;
+    const start = usagePeriodStart(sub);
+    const used = await countMessagesInPeriod(org.id, start);
+    if (!isNear(used, limit) || used === 0) continue;
 
-      const paddlePeriod = sub.currentPeriodStart?.getTime() === start.getTime();
-      return {
-        id: org.id,
-        name: org.name,
-        plan: effectivePlan(sub),
-        used,
-        limit,
-        ratio: used / Math.max(limit, 1),
-        periodEnd:
-          paddlePeriod && sub.currentPeriodEnd
-            ? sub.currentPeriodEnd
-            : new Date(start.getFullYear(), start.getMonth() + 1, 1),
-      };
-    }),
-  );
+    const paddlePeriod = sub.currentPeriodStart?.getTime() === start.getTime();
+    rows.push({
+      id: org.id,
+      name: org.name,
+      plan: effectivePlan(sub),
+      used,
+      limit,
+      ratio: used / Math.max(limit, 1),
+      periodEnd:
+        paddlePeriod && sub.currentPeriodEnd
+          ? sub.currentPeriodEnd
+          : new Date(start.getFullYear(), start.getMonth() + 1, 1),
+    });
+  }
 
   return rows
-    .filter((r) => r !== null)
     .sort((a, b) => b.ratio - a.ratio)
     .slice(0, SHOWN);
 }

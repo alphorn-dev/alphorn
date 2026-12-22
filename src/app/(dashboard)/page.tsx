@@ -22,18 +22,18 @@ export default async function DashboardPage() {
 
   // Each card opens the message list filtered to what it counts.
   const cards = [
-    { label: "Total Messages", value: stats.totalMessages, href: "/messages", icon: Mail, color: "", iconColor: "text-muted-foreground" },
-    { label: "Delivered", value: stats.deliveredCount, href: "/messages?status=DELIVERED", icon: CheckCircle2, color: "text-success", iconColor: "text-success" },
-    { label: "Failed", value: stats.failedCount, href: "/messages?status=FAILED", icon: XCircle, color: "text-destructive", iconColor: "text-destructive" },
-    { label: "Stale", value: stats.staleCount, href: "/messages?status=STALE", icon: AlertTriangle, color: "text-warning", iconColor: "text-warning" },
-    { label: "Pending", value: stats.pendingCount, href: "/messages?status=PENDING,PROCESSING", icon: Clock, color: "text-info", iconColor: "text-info" },
+    { label: "Messages", value: stats.totalMessages, href: `/messages?from=${stats.from}`, icon: Mail, color: "", iconColor: "text-muted-foreground" },
+    { label: "Delivered", value: stats.deliveredCount, href: `/messages?status=DELIVERED&from=${stats.from}`, icon: CheckCircle2, color: "text-success", iconColor: "text-success" },
+    { label: "Failed", value: stats.failedCount, href: `/messages?status=FAILED&from=${stats.from}`, icon: XCircle, color: "text-destructive", iconColor: "text-destructive" },
+    { label: "Stale", value: stats.staleCount, href: `/messages?status=STALE&from=${stats.from}`, icon: AlertTriangle, color: "text-warning", iconColor: "text-warning" },
+    { label: "Pending", value: stats.pendingCount, href: `/messages?status=PENDING,PROCESSING&from=${stats.from}`, icon: Clock, color: "text-info", iconColor: "text-info" },
   ];
 
   const steps = [
     { label: "Create a webhook", description: "The URL your services send notifications to.", href: "/webhooks/new", done: stats.setup.hasWebhook },
     { label: "Add a channel", description: "Where notifications go: Slack, email, Telegram, ...", href: "/channels/new", done: stats.setup.hasChannel },
     { label: "Link a channel to a webhook", description: "Open a webhook and add channels under Output Channels.", href: "/webhooks", done: stats.setup.hasLinkedChannel },
-    { label: "Send your first message", description: "Use the Send test button on a webhook, or call its URL.", href: "/webhooks", done: stats.totalMessages > 0 },
+    { label: "Send your first message", description: "Use the Send test button on a webhook, or call its URL.", href: "/webhooks", done: stats.recentMessages.length > 0 },
   ];
   const showSetup = isAdminOrOwner && steps.some((s) => !s.done);
 
@@ -41,7 +41,7 @@ export default async function DashboardPage() {
     <div>
       <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        Overview of your notification activity.
+        Overview of your notification activity in the last 30 days.
       </p>
 
       {showSetup && (

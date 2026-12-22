@@ -18,7 +18,7 @@ async function seedWebhook(organizationId: string, name: string, messages: numbe
       apiKeyPrefix: "alp_test",
       publicId: nanoid(12),
       organizationId,
-      messages: { create: Array.from({ length: messages }, () => ({ message: "m" })) },
+      messages: { create: Array.from({ length: messages }, () => ({ organizationId, message: "m" })) },
     },
   });
 }

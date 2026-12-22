@@ -35,6 +35,7 @@ export default async function MessagesPage({
       <MessagesTable
         messages={result.messages}
         total={result.total}
+        totalCapped={result.totalCapped}
         page={result.page}
         pageSize={result.pageSize}
         allTags={allTags}

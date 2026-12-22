@@ -15,7 +15,6 @@ const SRC = path.resolve(__dirname, "../../src");
 // Window arguments that are not plain numbers. Add a new constant here with its value.
 const NAMED_WINDOWS: Record<string, number> = {
   SIGN_IN_WINDOW_MS,
-  "rateLimit.windowMs": Math.max(...Object.values(CHANNEL_RATE_LIMITS).map((l) => l.windowMs)),
 };
 
 function windowMs(expression: string): number {
@@ -39,9 +38,13 @@ function callerWindows(): { file: string; expression: string }[] {
 describe("Better Auth's cleanup of the shared RateLimit table", () => {
   it("LONGEST_RATE_LIMIT_WINDOW_MS covers every enforceRateLimit() caller", () => {
     const callers = callerWindows();
-    expect(callers.length).toBeGreaterThanOrEqual(8);
+    expect(callers.length).toBeGreaterThanOrEqual(7);
     for (const { file, expression } of callers) {
       expect(windowMs(expression), `${file}: ${expression}`).toBeLessThanOrEqual(LONGEST_RATE_LIMIT_WINDOW_MS);
+    }
+    // reserveSlot() shares the table; its windows come from here.
+    for (const [type, { windowMs }] of Object.entries(CHANNEL_RATE_LIMITS)) {
+      expect(windowMs, type).toBeLessThanOrEqual(LONGEST_RATE_LIMIT_WINDOW_MS);
     }
   });
 

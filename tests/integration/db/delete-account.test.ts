@@ -17,6 +17,21 @@ vi.mock("@/lib/auth/server", () => ({
   currentUserHasPassword: async () => auth.hasPassword,
 }));
 
+// The real purge, with a hook to act on the database while it runs.
+const purge = vi.hoisted(() => ({ during: async () => {}, calls: [] as string[][] }));
+vi.mock("@/worker/retention", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/worker/retention")>();
+  return {
+    ...actual,
+    deleteMessagesBefore: async (orgIds: string[], cutoff: Date) => {
+      purge.calls.push(orgIds);
+      const deleted = await actual.deleteMessagesBefore(orgIds, cutoff);
+      await purge.during();
+      return deleted;
+    },
+  };
+});
+
 import { auth as betterAuth } from "@/lib/auth";
 import { deleteAccount } from "@/app/(dashboard)/profile/actions";
 
@@ -24,6 +39,8 @@ beforeEach(() => {
   auth.hasPassword = false;
   auth.secondFactorAt = null;
   auth.headers = new Headers();
+  purge.during = async () => {};
+  purge.calls = [];
 });
 
 async function createUser() {
@@ -67,6 +84,83 @@ describe("deleteAccount", () => {
     expect(await prisma.user.findUnique({ where: { id: owner } })).toBeNull();
     expect(await prisma.organization.findUnique({ where: { id: solo } })).toBeNull();
     expect(await prisma.organization.findUnique({ where: { id: shared } })).not.toBeNull();
+  });
+});
+
+describe("deleteAccount purges messages before the final delete", () => {
+  async function addMessages(orgId: string) {
+    const id = `wh_${nanoid(10)}`;
+    await prisma.webhook.create({
+      data: { id, name: "w", apiKeyHash: nanoid(), apiKeyPrefix: "alp_test", publicId: nanoid(12), organizationId: orgId },
+    });
+    await prisma.message.createMany({
+      data: [1, 2].map(() => ({ webhookId: id, organizationId: orgId, message: "m", createdAt: new Date(Date.now() - 1000) })),
+    });
+  }
+  const messages = (organizationId: string) => prisma.message.count({ where: { organizationId } });
+
+  it("empties the sole-member project only, with no open way to join it", async () => {
+    const owner = await createUser();
+    const other = await createUser();
+    const solo = await createOrg("Solo", [[owner, "owner"]]);
+    const shared = await createOrg("Shared", [[owner, "member"], [other, "owner"]]);
+    for (const organizationId of [solo, shared]) {
+      await addMessages(organizationId);
+      await prisma.inviteLink.create({ data: { token: nanoid(), organizationId, createdByUserId: other, expiresAt: new Date(Date.now() + 60_000) } });
+      await prisma.invitation.create({
+        data: { id: nanoid(), organizationId, inviterId: other, email: "x@example.com", status: "pending", expiresAt: new Date(Date.now() + 60_000) },
+      });
+    }
+    let during: unknown;
+    purge.during = async () => {
+      during = {
+        messages: await messages(solo),
+        project: await prisma.organization.count({ where: { id: solo } }),
+        links: await prisma.inviteLink.count({ where: { organizationId: solo } }),
+        invitations: await prisma.invitation.count({ where: { organizationId: solo } }),
+      };
+    };
+    auth.userId = owner;
+
+    expect(await deleteAccount()).toEqual({ ok: true, data: { ok: true } });
+    expect(purge.calls).toEqual([[solo]]);
+    expect(during).toEqual({ messages: 0, project: 1, links: 0, invitations: 0 });
+    expect(await prisma.organization.count({ where: { id: solo } })).toBe(0);
+    expect(await messages(shared)).toBe(2);
+    expect(await prisma.inviteLink.count({ where: { organizationId: shared } })).toBe(1);
+    expect(await prisma.invitation.count({ where: { organizationId: shared } })).toBe(1);
+  });
+
+  it("purges nothing while a guard refuses", async () => {
+    const owner = await createUser();
+    const other = await createUser();
+    const solo = await createOrg("Solo", [[owner, "owner"]]);
+    await addMessages(solo);
+    auth.userId = owner;
+
+    const shared = await createOrg("Shared", [[owner, "owner"], [other, "member"]]);
+    expect(await deleteAccount()).toMatchObject({ ok: false });
+    await prisma.organization.delete({ where: { id: shared } });
+
+    await prisma.subscription.update({ where: { organizationId: solo }, data: { plan: "pro", paddleSubscriptionId: `sub_${solo}` } });
+    expect(await deleteAccount()).toMatchObject({ ok: false });
+
+    expect(purge.calls).toEqual([]);
+    expect(await messages(solo)).toBe(2);
+  });
+
+  it("refuses instead of leaving an ownerless project when someone joined during the purge", async () => {
+    const owner = await createUser();
+    const other = await createUser();
+    const solo = await createOrg("Solo", [[owner, "owner"]]);
+    purge.during = async () => {
+      await prisma.member.create({ data: { id: nanoid(), organizationId: solo, userId: other, role: "member" } });
+    };
+    auth.userId = owner;
+
+    expect(await deleteAccount()).toEqual({ ok: false, error: "Transfer ownership of Solo before deleting your account." });
+    expect(await prisma.user.count({ where: { id: owner } })).toBe(1);
+    expect(await prisma.organization.count({ where: { id: solo } })).toBe(1);
   });
 });
 

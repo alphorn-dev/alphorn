@@ -18,6 +18,7 @@ import { recordAudit } from "@/lib/audit";
 import { z } from "zod";
 import { idSchema } from "@/lib/schemas";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
+import { deleteMessagesBefore } from "@/worker/retention";
 
 const orgSettingsSchema = z.object({ failureNotificationChannelId: idSchema.nullable() });
 
@@ -150,13 +151,24 @@ export async function deleteProject(): Promise<ActionResult> {
       throw new UserError("Only the owner can delete this project");
     }
 
-    if (await hasLiveSubscription([orgId])) {
-      throw new UserError(
-        "Cancel your subscription in Billing before deleting this project.",
-      );
-    }
+    const refuseLiveSubscription = async () => {
+      if (await hasLiveSubscription([orgId])) {
+        throw new UserError(
+          "Cancel your subscription in Billing before deleting this project.",
+        );
+      }
+    };
+    await refuseLiveSubscription();
 
-    await prisma.organization.delete({ where: { id: orgId } });
+    // In batches: one cascade over all messages of a large project takes too long. Webhooks stay
+    // on, the cascade below takes what arrives meanwhile. When this request is cut off, the
+    // project is still there with fewer messages, and deleting it again continues.
+    await deleteMessagesBefore([orgId], new Date());
+    // The purge can take minutes, enough for a checkout to complete.
+    await refuseLiveSubscription();
+
+    // deleteMany: a second attempt running in parallel may have deleted it already.
+    await prisma.organization.deleteMany({ where: { id: orgId } });
     // Not audited: the project's audit rows cascade away with it. The log line is the record
     // that remains, also without Pulseward.
     logger.info({ component: "settings", orgId, userId: session.user.id }, "Project deleted");

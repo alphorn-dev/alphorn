@@ -135,6 +135,7 @@ async function seed() {
   const message = await prisma.message.create({
     data: {
       webhookId: webhook.id,
+      organizationId: org.id,
       title: SECRETS.title,
       message: SECRETS.message,
       payload: { secret: SECRETS.payload },

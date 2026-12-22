@@ -85,6 +85,9 @@ describe("persistMessageAndEnqueueDeliveries - integration", () => {
     const enqueuedDeliveryIds = jobs.map((j) => j.data.deliveryId).sort();
     expect(enqueuedDeliveryIds).toEqual(deliveries.map((d) => d.id).sort());
     expect(jobs.every((j) => j.data.trace === undefined)).toBe(true);
+    // Grouped by channel, so one hanging target can't take every worker slot.
+    const channelOf = new Map(deliveries.map((d) => [d.id, d.channelId]));
+    expect(jobs.every((j) => j.groupId === channelOf.get(j.data.deliveryId))).toBe(true);
   });
 
   it("propagates the trace array onto every enqueued job", async () => {

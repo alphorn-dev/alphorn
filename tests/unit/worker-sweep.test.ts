@@ -63,12 +63,16 @@ describe("startSweep", () => {
   const claimSelect = {
     id: true,
     createdAt: true,
+    attempts: true,
+    channelId: true,
     channel: { select: { type: true } },
     message: { select: { webhook: { select: { publicId: true } } } },
   };
-  const row = (id: string, createdAt = "2026-04-08T11:00:00Z", type = "slack") => ({
+  const row = (id: string, createdAt = "2026-04-08T11:00:00Z", type = "slack", attempts = 1) => ({
     id,
     createdAt: new Date(createdAt),
+    attempts,
+    channelId: `ch_${id}`,
     channel: { type },
     message: { webhook: { publicId: `pub_${id}` } },
   });
@@ -77,9 +81,9 @@ describe("startSweep", () => {
     const insert = vi.fn().mockResolvedValue(undefined);
     mocks.updateMany.mockResolvedValue({ count: 2 });
     mocks.findMany
+      .mockResolvedValueOnce([{ id: "s1" }, { id: "s2" }]) // never picked up
       .mockResolvedValueOnce([{ id: "a" }, { id: "b" }]) // orphaned candidates
-      .mockResolvedValueOnce([]) // stuck PROCESSING
-      .mockResolvedValueOnce([]); // lost FAILED
+      .mockResolvedValue([]); // stuck PROCESSING, lost FAILED, expired
     // Another instance claimed "b" first: only "a" comes back.
     mocks.updateManyAndReturn.mockResolvedValueOnce([row("a")]);
     mocks.getQueue.mockResolvedValue({ insert });
@@ -94,6 +98,8 @@ describe("startSweep", () => {
         status: "PENDING",
         attempts: 0,
         createdAt: { lt: new Date("2026-04-08T11:56:00.000Z") },
+        updatedAt: { lt: new Date("2026-04-08T11:56:00.000Z") }, // not while waiting for its slot
+        id: { in: ["s1", "s2"] },
       },
       data: {
         status: "STALE",
@@ -110,7 +116,7 @@ describe("startSweep", () => {
         { updatedAt: { lt: new Date("2026-04-08T11:46:00.000Z") } },
       ],
     };
-    expect(mocks.findMany).toHaveBeenCalledWith({ where, select: { id: true }, take: 500 });
+    expect(mocks.findMany).toHaveBeenCalledWith({ where, select: { id: true }, orderBy: { createdAt: "asc" }, take: 500 });
     // The claim repeats the filter and makes it false, so neither the next tick
     // nor another instance re-enqueues the same rows.
     expect(mocks.updateManyAndReturn).toHaveBeenCalledWith({
@@ -118,17 +124,18 @@ describe("startSweep", () => {
       data: { lastError: "Re-enqueued by sweep", updatedAt: new Date("2026-04-08T12:01:00.000Z") },
       select: claimSelect,
     });
-    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "a", trace: ["pub_a"] } }]);
+    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "a", trace: ["pub_a"] }, group: { id: "ch_a" } }]);
   });
 
-  it("recovers stuck PROCESSING deliveries and re-enqueues only recent ones", async () => {
+  it("recovers stuck PROCESSING deliveries and re-enqueues only recent ones with attempts left", async () => {
     const insert = vi.fn().mockResolvedValue(undefined);
     mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany
+      .mockResolvedValueOnce([]) // never picked up
       .mockResolvedValueOnce([]) // orphaned
-      .mockResolvedValueOnce([{ id: "old" }, { id: "new" }]) // stuck PROCESSING
-      .mockResolvedValueOnce([]); // lost FAILED
-    mocks.updateManyAndReturn.mockResolvedValueOnce([row("old", "2026-04-06T12:00:00Z"), row("new")]);
+      .mockResolvedValueOnce([{ id: "old" }, { id: "spent" }, { id: "new" }]) // stuck PROCESSING
+      .mockResolvedValue([]); // lost FAILED, expired
+    mocks.updateManyAndReturn.mockResolvedValueOnce([row("old", "2026-04-06T12:00:00Z"), row("spent", undefined, "slack", 5), row("new")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
     const { startSweep } = await import("@/worker/sweep");
@@ -137,13 +144,13 @@ describe("startSweep", () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     const where = { status: "PROCESSING", updatedAt: { lt: new Date("2026-04-08T11:51:00.000Z") } };
-    expect(mocks.findMany).toHaveBeenCalledWith({ where, select: { id: true }, take: 500 });
+    expect(mocks.findMany).toHaveBeenCalledWith({ where, select: { id: true }, orderBy: { createdAt: "asc" }, take: 500 });
     expect(mocks.updateManyAndReturn).toHaveBeenCalledWith({
-      where: { ...where, id: { in: ["old", "new"] } },
+      where: { ...where, id: { in: ["old", "spent", "new"] } },
       data: { status: "FAILED", lastError: "Worker crashed or job expired mid-delivery" },
       select: claimSelect,
     });
-    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "new", trace: ["pub_new"] } }]);
+    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "new", trace: ["pub_new"] }, group: { id: "ch_new" } }]);
     expect(insert).toHaveBeenCalledTimes(1);
   });
 
@@ -153,9 +160,10 @@ describe("startSweep", () => {
     const insert = vi.fn().mockResolvedValue(undefined);
     mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany
+      .mockResolvedValueOnce([]) // never picked up
       .mockResolvedValueOnce([]) // orphaned
       .mockResolvedValueOnce([{ id: "agent" }, { id: "chat" }]) // stuck PROCESSING
-      .mockResolvedValueOnce([]); // lost FAILED
+      .mockResolvedValue([]); // lost FAILED, expired
     mocks.updateManyAndReturn.mockResolvedValueOnce([row("agent", undefined, "once-only"), row("chat")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
@@ -163,7 +171,7 @@ describe("startSweep", () => {
     startSweep();
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "chat", trace: ["pub_chat"] } }]);
+    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "chat", trace: ["pub_chat"] }, group: { id: "ch_chat" } }]);
     expect(insert).toHaveBeenCalledTimes(1);
   });
 
@@ -171,9 +179,11 @@ describe("startSweep", () => {
     const insert = vi.fn().mockResolvedValue(undefined);
     mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany
+      .mockResolvedValueOnce([]) // never picked up
       .mockResolvedValueOnce([]) // orphaned
       .mockResolvedValueOnce([]) // stuck PROCESSING
-      .mockResolvedValueOnce([{ id: "lost" }]); // lost FAILED
+      .mockResolvedValueOnce([{ id: "lost" }]) // lost FAILED
+      .mockResolvedValue([]); // expired
     mocks.updateManyAndReturn.mockResolvedValueOnce([row("lost")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
@@ -190,14 +200,14 @@ describe("startSweep", () => {
       updatedAt: { lt: new Date("2026-04-08T11:51:00.000Z") },
       createdAt: { gte: new Date("2026-04-07T12:01:00.000Z") },
     };
-    expect(mocks.findMany).toHaveBeenCalledWith({ where, select: { id: true }, take: 500 });
+    expect(mocks.findMany).toHaveBeenCalledWith({ where, select: { id: true }, orderBy: { createdAt: "asc" }, take: 500 });
     // updatedAt bump only: lastError keeps the provider error shown in the UI.
     expect(mocks.updateManyAndReturn).toHaveBeenCalledWith({
       where: { ...where, id: { in: ["lost"] } },
       data: { updatedAt: new Date("2026-04-08T12:01:00.000Z") },
       select: claimSelect,
     });
-    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "lost", trace: ["pub_lost"] } }]);
+    expect(insert).toHaveBeenCalledWith("delivery", [{ data: { deliveryId: "lost", trace: ["pub_lost"] }, group: { id: "ch_lost" } }]);
   });
 
   it("enqueues nothing when another instance claimed every candidate", async () => {
@@ -216,7 +226,7 @@ describe("startSweep", () => {
 
   it("expires undelivered STALE deliveries older than 24h exactly once", async () => {
     mocks.updateMany.mockResolvedValue({ count: 0 });
-    mocks.findMany.mockResolvedValue([]);
+    mocks.findMany.mockImplementation(async ({ where }) => (where.OR?.[0].status === "STALE" ? [{ id: "x" }] : []));
 
     const { startSweep } = await import("@/worker/sweep");
     startSweep();
@@ -226,13 +236,40 @@ describe("startSweep", () => {
     // the lastError guard keeps the update from rewriting the row every tick
     expect(mocks.updateMany).toHaveBeenCalledWith({
       where: {
-        status: "STALE",
-        attempts: 0,
-        createdAt: { lt: new Date("2026-04-07T12:01:00.000Z") },
-        lastError: { not: "Expired: undelivered after 24 hours" },
+        OR: [{ status: "STALE", lastError: { not: "Expired: undelivered after 24 hours" } }, { status: "PENDING" }],
+        // the lower bound keeps it from rereading every expired row ever
+        createdAt: { gte: new Date("2026-04-05T12:01:00.000Z"), lt: new Date("2026-04-07T12:01:00.000Z") },
+        id: { in: ["x"] },
       },
-      data: { lastError: "Expired: undelivered after 24 hours" },
+      data: { status: "STALE", lastError: "Expired: undelivered after 24 hours" },
     });
+  });
+
+  it("marks a big backlog in batches", async () => {
+    const batch = Array.from({ length: 500 }, (_, i) => ({ id: `d${i}` }));
+    mocks.updateMany.mockResolvedValue({ count: 500 });
+    mocks.findMany.mockResolvedValueOnce(batch).mockResolvedValueOnce(batch).mockResolvedValue([]);
+
+    const { startSweep } = await import("@/worker/sweep");
+    startSweep();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(mocks.updateMany).toHaveBeenCalledTimes(2);
+    expect(mocks.loggerWarn).toHaveBeenCalledWith(expect.objectContaining({ count: 1000 }), "Marked stale deliveries");
+  });
+
+  it("skips a tick while the previous sweep still runs", async () => {
+    let finish!: (rows: unknown[]) => void;
+    mocks.findMany.mockReturnValueOnce(new Promise((resolve) => (finish = resolve))).mockResolvedValue([]);
+
+    const { startSweep } = await import("@/worker/sweep");
+    startSweep();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(mocks.findMany).toHaveBeenCalledTimes(1);
+
+    finish([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.findMany.mock.calls.length).toBeGreaterThan(5);
   });
 
   it("skips queue startup when there are no orphaned deliveries", async () => {
@@ -248,7 +285,7 @@ describe("startSweep", () => {
   });
 
   it("catches and logs sweep failures without throwing", async () => {
-    mocks.updateMany.mockRejectedValue(new Error("db issue"));
+    mocks.findMany.mockRejectedValue(new Error("db issue"));
 
     const { startSweep } = await import("@/worker/sweep");
 
@@ -261,7 +298,7 @@ describe("startSweep", () => {
   });
 
   it("logs non-Error failures as-is", async () => {
-    mocks.updateMany.mockRejectedValue("boom");
+    mocks.findMany.mockRejectedValue("boom");
 
     const { startSweep } = await import("@/worker/sweep");
     startSweep();

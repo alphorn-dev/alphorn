@@ -184,6 +184,10 @@ model InviteLink {
   usedByUser     User?        @relation(fields: [usedByUserId], references: [id], onDelete: SetNull)
   createdByUserId String
   createdByUser  User         @relation("inviteLinkCreator", fields: [createdByUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([usedByUserId])
+  @@index([createdByUserId])
 }
 
 // ============================================================
@@ -286,12 +290,16 @@ model WebhookChannel {
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@id([webhookId, channelId])
+  @@index([channelId])
 }
 
 model Message {
   id        String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
   webhookId String
   webhook   Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  // Copy of the webhook's project (which never changes), for the index below. A trigger fills it
+  // when an insert leaves it out.
+  organizationId String
   title     String?
   message   String
   priority  Int?
@@ -305,6 +313,7 @@ model Message {
   deliveries Delivery[]
 
   @@index([webhookId, createdAt])
+  @@index([organizationId, createdAt])
   // pg_trgm GIN indexes backing the ILIKE substring search on /messages.
   // Declared here so `prisma migrate dev` never emits DROP INDEX for them
   // again (it did in 20260702105257_2fa_fields).
@@ -389,6 +398,7 @@ model UsageCounter {
   count          Int          @default(0)
 
   @@id([organizationId, hour])
+  @@index([hour])
 }
 
 model PaddleEvent {
@@ -450,4 +460,6 @@ model AuditLog {
   createdAt      DateTime     @default(now())
 
   @@index([organizationId, id]) // uuidv7 is time-ordered: keyset pagination on id
+  @@index([actorUserId])
+  @@index([createdAt])
 }

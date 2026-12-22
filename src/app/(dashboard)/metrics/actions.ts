@@ -83,128 +83,49 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
   const since = new Date();
   since.setDate(since.getDate() - range);
 
-  const [
-    totalMessages,
-    deliveryCountsRaw,
-    dailyMessagesRaw,
-    dailyDeliveriesRaw,
-    avgLatencyRaw,
-    avgRetriesRaw,
-    dailyLatencyRaw,
-    topChannelsRaw,
-    topWebhooksRaw,
-    topErrorsRaw,
-  ] = await Promise.all([
-    prisma.message.count({
-      where: { webhook: { organizationId: orgId }, createdAt: { gte: since } },
-    }),
-    prisma.$queryRaw<
-      {
-        delivered: bigint;
-        failed: bigint;
-        pending: bigint;
-      }[]
-    >`
-      SELECT
-        COUNT(*) FILTER (WHERE "Delivery"."status" = 'DELIVERED' AND "Delivery"."createdAt" >= ${since})::bigint AS delivered,
-        COUNT(*) FILTER (WHERE "Delivery"."status" = 'FAILED' AND "Delivery"."createdAt" >= ${since})::bigint AS failed,
-        COUNT(*) FILTER (WHERE "Delivery"."status" IN ('PENDING', 'PROCESSING'))::bigint AS pending
-      FROM "Delivery"
-      JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
-      WHERE "Channel"."organizationId" = ${orgId}
-        AND (
-          "Delivery"."createdAt" >= ${since}
-          OR "Delivery"."status" IN ('PENDING', 'PROCESSING')
-        )
-    `,
-    prisma.$queryRaw<{ date: Date; count: bigint }[]>`
-      SELECT DATE("Message"."createdAt") as date, COUNT(*)::bigint as count
+  // Few grouped queries, at most three at a time: they share the connection pool with incoming
+  // webhooks. The totals and charts below are summed from the groups. A delivery is created in
+  // the same statement as its message, so its createdAt stands for both.
+  const [messageGroups, deliveryGroups] = await Promise.all([
+    prisma.$queryRaw<{ date: Date; webhook_id: string; count: bigint }[]>`
+      SELECT DATE("createdAt") as date, "webhookId" as webhook_id, COUNT(*)::bigint as count
       FROM "Message"
-      JOIN "Webhook" ON "Message"."webhookId" = "Webhook"."id"
-      WHERE "Webhook"."organizationId" = ${orgId}
-        AND "Message"."createdAt" >= ${since}
-      GROUP BY DATE("Message"."createdAt")
-      ORDER BY date ASC
+      WHERE "organizationId" = ${orgId}
+        AND "createdAt" >= ${since}
+      GROUP BY 1, 2
     `,
-    prisma.$queryRaw<{ date: Date; delivered: bigint; failed: bigint }[]>`
+    prisma.$queryRaw<{ date: Date; channel_id: string; status: string; count: bigint; attempts: bigint }[]>`
       SELECT
         DATE("Delivery"."createdAt") as date,
-        COUNT(*) FILTER (WHERE "Delivery"."status" = 'DELIVERED')::bigint as delivered,
-        COUNT(*) FILTER (WHERE "Delivery"."status" = 'FAILED')::bigint as failed
+        "Delivery"."channelId" as channel_id,
+        "Delivery"."status"::text as status,
+        COUNT(*)::bigint as count,
+        SUM("Delivery"."attempts")::bigint as attempts
       FROM "Delivery"
       JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
       WHERE "Channel"."organizationId" = ${orgId}
         AND "Delivery"."createdAt" >= ${since}
-      GROUP BY DATE("Delivery"."createdAt")
-      ORDER BY date ASC
+      GROUP BY 1, 2, 3
     `,
-    // Average delivery latency (only successful deliveries with deliveredAt)
-    prisma.$queryRaw<{ avg_ms: number | null }[]>`
-      SELECT AVG(EXTRACT(EPOCH FROM ("Delivery"."deliveredAt" - "Message"."createdAt")) * 1000)::float as avg_ms
-      FROM "Delivery"
-      JOIN "Message" ON "Delivery"."messageId" = "Message"."id"
-      JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
-      WHERE "Channel"."organizationId" = ${orgId}
-        AND "Delivery"."status" = 'DELIVERED'
-        AND "Delivery"."deliveredAt" IS NOT NULL
-        AND "Message"."createdAt" >= ${since}
-    `,
-    // Average retry attempts (completed deliveries)
-    prisma.$queryRaw<{ avg_attempts: number | null }[]>`
-      SELECT AVG("Delivery"."attempts")::float as avg_attempts
-      FROM "Delivery"
-      JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
-      WHERE "Channel"."organizationId" = ${orgId}
-        AND "Delivery"."status" IN ('DELIVERED', 'FAILED')
-        AND "Delivery"."createdAt" >= ${since}
-    `,
-    // Daily average latency
-    prisma.$queryRaw<{ date: Date; avg_ms: number }[]>`
+  ]);
+  const [pendingCount, latencyGroups, topErrorsRaw] = await Promise.all([
+    // Whatever its age, so not from the groups above.
+    prisma.delivery.count({
+      where: { channel: { organizationId: orgId }, status: { in: ["PENDING", "PROCESSING"] } },
+    }),
+    prisma.$queryRaw<{ date: Date; count: bigint; sum_ms: number }[]>`
       SELECT
         DATE("Delivery"."deliveredAt") as date,
-        AVG(EXTRACT(EPOCH FROM ("Delivery"."deliveredAt" - "Message"."createdAt")) * 1000)::float as avg_ms
+        COUNT(*)::bigint as count,
+        SUM(EXTRACT(EPOCH FROM ("Delivery"."deliveredAt" - "Delivery"."createdAt")) * 1000)::float as sum_ms
       FROM "Delivery"
-      JOIN "Message" ON "Delivery"."messageId" = "Message"."id"
       JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
       WHERE "Channel"."organizationId" = ${orgId}
         AND "Delivery"."status" = 'DELIVERED'
         AND "Delivery"."deliveredAt" IS NOT NULL
-        AND "Message"."createdAt" >= ${since}
-      GROUP BY DATE("Delivery"."deliveredAt")
-      ORDER BY date ASC
-    `,
-    // Top channels by delivery volume
-    prisma.$queryRaw<{ channel_id: string; channel_name: string; channel_type: string; delivered: bigint; failed: bigint; total: bigint }[]>`
-      SELECT
-        "Channel"."id" as channel_id,
-        "Channel"."name" as channel_name,
-        "Channel"."type" as channel_type,
-        COUNT(*) FILTER (WHERE "Delivery"."status" = 'DELIVERED')::bigint as delivered,
-        COUNT(*) FILTER (WHERE "Delivery"."status" = 'FAILED')::bigint as failed,
-        COUNT(*)::bigint as total
-      FROM "Delivery"
-      JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
-      WHERE "Channel"."organizationId" = ${orgId}
         AND "Delivery"."createdAt" >= ${since}
-      GROUP BY "Channel"."id", "Channel"."name", "Channel"."type"
-      ORDER BY total DESC
-      LIMIT 10
+      GROUP BY 1
     `,
-    // Top webhooks by message volume
-    prisma.$queryRaw<{ webhook_id: string; webhook_name: string; message_count: bigint }[]>`
-      SELECT
-        "Webhook"."id" as webhook_id,
-        "Webhook"."name" as webhook_name,
-        COUNT(*)::bigint as message_count
-      FROM "Message"
-      JOIN "Webhook" ON "Message"."webhookId" = "Webhook"."id"
-      WHERE "Webhook"."organizationId" = ${orgId}
-        AND "Message"."createdAt" >= ${since}
-      GROUP BY "Webhook"."id", "Webhook"."name"
-      ORDER BY message_count DESC
-      LIMIT 10
-    `,
-    // Top errors
     prisma.$queryRaw<{ error: string; count: bigint }[]>`
       SELECT
         "Delivery"."lastError" as error,
@@ -221,36 +142,65 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
     `,
   ]);
 
-  const counts = deliveryCountsRaw[0];
-  const deliveredCount = counts ? Number(counts.delivered) : 0;
-  const failedCount = counts ? Number(counts.failed) : 0;
-  const pendingCount = counts ? Number(counts.pending) : 0;
+  const day = (date: Date) => new Date(date).toISOString().slice(0, 10);
+
+  let totalMessages = 0;
+  const msgMap = new Map<string, number>();
+  const byWebhook = new Map<string, number>();
+  for (const g of messageGroups) {
+    const n = Number(g.count);
+    totalMessages += n;
+    msgMap.set(day(g.date), (msgMap.get(day(g.date)) ?? 0) + n);
+    byWebhook.set(g.webhook_id, (byWebhook.get(g.webhook_id) ?? 0) + n);
+  }
+
+  let deliveredCount = 0;
+  let failedCount = 0;
+  let attempts = 0;
+  const delMap = new Map<string, { delivered: number; failed: number }>();
+  const byChannel = new Map<string, { delivered: number; failed: number; total: number }>();
+  for (const g of deliveryGroups) {
+    const n = Number(g.count);
+    const delivered = g.status === "DELIVERED" ? n : 0;
+    const failed = g.status === "FAILED" ? n : 0;
+    deliveredCount += delivered;
+    failedCount += failed;
+    if (delivered || failed) attempts += Number(g.attempts);
+
+    const d = delMap.get(day(g.date)) ?? { delivered: 0, failed: 0 };
+    delMap.set(day(g.date), { delivered: d.delivered + delivered, failed: d.failed + failed });
+    const c = byChannel.get(g.channel_id) ?? { delivered: 0, failed: 0, total: 0 };
+    byChannel.set(g.channel_id, {
+      delivered: c.delivered + delivered,
+      failed: c.failed + failed,
+      total: c.total + n,
+    });
+  }
 
   const totalDeliveries = deliveredCount + failedCount + pendingCount;
   const deliveryRate =
     totalDeliveries > 0
       ? Math.round((deliveredCount / totalDeliveries) * 1000) / 10
       : 0;
+  const completed = deliveredCount + failedCount;
+  const avgRetries = attempts > 0 ? Math.round((attempts / completed) * 10) / 10 : null;
+
+  let latencyCount = 0;
+  let latencySum = 0;
+  const latencyMap = new Map<string, number>();
+  for (const g of latencyGroups) {
+    latencyCount += Number(g.count);
+    latencySum += g.sum_ms;
+    latencyMap.set(day(g.date), Math.round(g.sum_ms / Number(g.count)));
+  }
+  const avgLatencyMs = latencySum > 0 ? Math.round(latencySum / latencyCount) : null;
 
   // Fill in missing dates with zeros for continuous chart lines
   const dailyMessages: DailyMessageCount[] = [];
   const dailyDeliveries: DailyDeliveryStats[] = [];
-
-  const msgMap = new Map(
-    dailyMessagesRaw.map((r) => [
-      new Date(r.date).toISOString().slice(0, 10),
-      Number(r.count),
-    ])
-  );
-  const delMap = new Map(
-    dailyDeliveriesRaw.map((r) => [
-      new Date(r.date).toISOString().slice(0, 10),
-      { delivered: Number(r.delivered), failed: Number(r.failed) },
-    ])
-  );
-
+  const dailyLatency: DailyLatency[] = [];
   for (let d = new Date(since); d <= new Date(); d.setDate(d.getDate() + 1)) {
-    const key = d.toISOString().slice(0, 10);
+    const key = day(d);
     dailyMessages.push({ date: key, count: msgMap.get(key) ?? 0 });
     const del = delMap.get(key);
     dailyDeliveries.push({
@@ -258,44 +208,32 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
       delivered: del?.delivered ?? 0,
       failed: del?.failed ?? 0,
     });
-  }
-
-  const avgLatencyMs = avgLatencyRaw[0]?.avg_ms
-    ? Math.round(avgLatencyRaw[0].avg_ms)
-    : null;
-  const avgRetries = avgRetriesRaw[0]?.avg_attempts
-    ? Math.round(avgRetriesRaw[0].avg_attempts * 10) / 10
-    : null;
-
-  const latencyMap = new Map(
-    dailyLatencyRaw.map((r) => [
-      new Date(r.date).toISOString().slice(0, 10),
-      Math.round(r.avg_ms),
-    ])
-  );
-  const dailyLatency: DailyLatency[] = [];
-  for (let d = new Date(since); d <= new Date(); d.setDate(d.getDate() + 1)) {
-    const key = d.toISOString().slice(0, 10);
     const avgMs = latencyMap.get(key);
     if (avgMs !== undefined) {
       dailyLatency.push({ date: key, avgMs });
     }
   }
 
-  const topChannels: ChannelStats[] = topChannelsRaw.map((r) => ({
-    channelId: r.channel_id,
-    channelName: r.channel_name,
-    channelType: r.channel_type,
-    delivered: Number(r.delivered),
-    failed: Number(r.failed),
-    total: Number(r.total),
-  }));
-
-  const topWebhooks: WebhookStats[] = topWebhooksRaw.map((r) => ({
-    webhookId: r.webhook_id,
-    webhookName: r.webhook_name,
-    messageCount: Number(r.message_count),
-  }));
+  const topWebhookCounts = [...byWebhook].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10);
+  const topChannelCounts = [...byChannel].sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0])).slice(0, 10);
+  const [webhooks, channels] = await Promise.all([
+    prisma.webhook.findMany({
+      where: { id: { in: topWebhookCounts.map(([id]) => id) }, organizationId: orgId },
+      select: { id: true, name: true },
+    }),
+    prisma.channel.findMany({
+      where: { id: { in: topChannelCounts.map(([id]) => id) }, organizationId: orgId },
+      select: { id: true, name: true, type: true },
+    }),
+  ]);
+  const topWebhooks: WebhookStats[] = topWebhookCounts.flatMap(([id, messageCount]) => {
+    const w = webhooks.find((w) => w.id === id);
+    return w ? [{ webhookId: id, webhookName: w.name, messageCount }] : [];
+  });
+  const topChannels: ChannelStats[] = topChannelCounts.flatMap(([id, counts]) => {
+    const c = channels.find((c) => c.id === id);
+    return c ? [{ channelId: id, channelName: c.name, channelType: c.type, ...counts }] : [];
+  });
 
   const topErrors: ErrorStats[] = topErrorsRaw.map((r) => ({
     error: r.error,

@@ -11,6 +11,8 @@ const logger = rootLogger.child({ component: "worker", task: "sweep" });
 const SWEEP_INTERVAL_MS = 60_000;
 const REENQUEUE_AFTER_MS = 120_000;  // first re-enqueue of a row resent from FAILED, idle for 2 min
 const STALE_AFTER_MS = 300_000;      // mark as STALE after 5 min - shown as undelivered
+const EXPIRE_LOOKBACK_MS = 3 * 86_400_000; // how far back expired rows are looked for: they stay
+                                             // STALE, without a bound every tick rereads them all
 const REENQUEUE_PACE_MS = 900_000;   // after that, re-enqueue a given row at most once per 15 min
 const SWEEP_BATCH = 500;
 const PROCESSING_STUCK_MS = 600_000; // pg-boss job expiry is 300s (expireInSeconds in
@@ -24,9 +26,35 @@ const REENQUEUED_NOTE = "Re-enqueued by sweep";
 const claimSelect = {
   id: true,
   createdAt: true,
+  attempts: true,
+  channelId: true,
   channel: { select: { type: true } },
   message: { select: { webhook: { select: { publicId: true } } } },
 } as const;
+
+// Oldest first; without an orderBy, Prisma sorts by id and Postgres may walk the whole primary key.
+function findCandidates(where: Prisma.DeliveryWhereInput) {
+  return prisma.delivery.findMany({ where, select: { id: true }, orderBy: { createdAt: "asc" }, take: SWEEP_BATCH });
+}
+
+/**
+ * Update all rows matching `where`, SWEEP_BATCH per statement, so a big backlog does not hold its
+ * row locks in one long UPDATE. `data` must make the filter false, or this does not end.
+ */
+async function updateInBatches(where: Prisma.DeliveryWhereInput, data: Prisma.DeliveryUpdateManyMutationInput) {
+  let updated = 0;
+  let candidates;
+  do {
+    candidates = await findCandidates(where);
+    if (candidates.length === 0) break;
+    const { count } = await prisma.delivery.updateMany({
+      where: { ...where, id: { in: candidates.map((d) => d.id) } },
+      data,
+    });
+    updated += count;
+  } while (candidates.length === SWEEP_BATCH);
+  return updated;
+}
 
 /**
  * Pick up to SWEEP_BATCH rows matching `where` and mark them with `data` in one
@@ -35,7 +63,7 @@ const claimSelect = {
  * is returned to one sweep only, and the next tick does not pick it again.
  */
 async function claimRows(where: Prisma.DeliveryWhereInput, data: Prisma.DeliveryUpdateManyMutationInput) {
-  const candidates = await prisma.delivery.findMany({ where, select: { id: true }, take: SWEEP_BATCH });
+  const candidates = await findCandidates(where);
   if (candidates.length === 0) return [];
   return prisma.delivery.updateManyAndReturn({
     where: { ...where, id: { in: candidates.map((d) => d.id) } },
@@ -49,11 +77,11 @@ async function claimRows(where: Prisma.DeliveryWhereInput, data: Prisma.Delivery
 // hops from the original request header are not persisted, so a re-enqueued
 // row starts hop-counting from this webhook only. That is acceptable for the
 // rare orphan/stuck-recovery path.
-async function enqueue(rows: { id: string; message: { webhook: { publicId: string } } }[]) {
+async function enqueue(rows: { id: string; channelId: string; message: { webhook: { publicId: string } } }[]) {
   const queue = await getQueue();
   await queue.insert(
     DELIVERY_QUEUE,
-    rows.map((d) => ({ data: { deliveryId: d.id, trace: [d.message.webhook.publicId] } })),
+    rows.map((d) => ({ data: { deliveryId: d.id, trace: [d.message.webhook.publicId] }, group: { id: d.channelId } })),
   );
 }
 
@@ -62,7 +90,10 @@ async function enqueue(rows: { id: string; message: { webhook: { publicId: strin
  * orphaned by a worker crash) and mark, re-enqueue, or expire them.
  */
 export function startSweep() {
+  let running = false;
   const interval = setInterval(async () => {
+    if (running) return; // a slow sweep must not pile up on itself
+    running = true;
     try {
       await markStaleDeliveries();
       await reenqueueOrphanedDeliveries();
@@ -74,6 +105,8 @@ export function startSweep() {
     } catch (err) {
       logger.error({ err }, "Sweep failed");
       void heartbeat(process.env.HEARTBEAT_SWEEP_URL, "fail", "Sweep failed");
+    } finally {
+      running = false;
     }
   }, SWEEP_INTERVAL_MS);
 
@@ -84,23 +117,26 @@ export function startSweep() {
 /**
  * Deliveries still PENDING with 0 attempts after 5 minutes are marked STALE so
  * they show up in the dashboard as undelivered. They stay claimable and get
- * re-enqueued until they are 24 hours old. This update also bumps updatedAt,
- * which merely delays the row's first paced re-enqueue - acceptable.
+ * re-enqueued until they are 24 hours old. A rate-limited delivery is not stale
+ * while it waits: deliver.ts sets its updatedAt to the time it is due. This
+ * update also bumps updatedAt, which merely delays the row's first paced
+ * re-enqueue - acceptable.
  */
 async function markStaleDeliveries() {
   const staleThreshold = new Date(Date.now() - STALE_AFTER_MS);
 
-  const { count } = await prisma.delivery.updateMany({
-    where: {
+  const count = await updateInBatches(
+    {
       status: "PENDING",
       attempts: 0,
       createdAt: { lt: staleThreshold },
+      updatedAt: { lt: staleThreshold },
     },
-    data: {
+    {
       status: "STALE",
       lastError: "Delivery was never picked up by a worker",
     },
-  });
+  );
 
   if (count > 0) {
     logger.warn({ count, staleDurationMs: STALE_AFTER_MS }, "Marked stale deliveries");
@@ -113,9 +149,10 @@ async function markStaleDeliveries() {
  * after a resend, or the job was lost/expired during worker downtime. A row
  * resent from FAILED (attempts > 0, lastError cleared) is re-enqueued once it
  * has been idle for 2 minutes. Everything else, including fresh rows, at most
- * once per 15 minutes: such a row may just be waiting in a queue backlog or
- * for its throttle delay, and a second job would retry a transient failure
- * without backoff. The "Re-enqueued by sweep" note bumps updatedAt.
+ * once per 15 minutes: such a row may just be waiting in a queue backlog, and
+ * a second job would retry a transient failure without backoff. For a
+ * rate-limited row both times count from when it is due (its updatedAt). The
+ * "Re-enqueued by sweep" note bumps updatedAt.
  */
 async function reenqueueOrphanedDeliveries() {
   const reenqueueThreshold = new Date(Date.now() - REENQUEUE_AFTER_MS);
@@ -142,8 +179,9 @@ async function reenqueueOrphanedDeliveries() {
 /**
  * A worker crash mid-send leaves rows PROCESSING forever - the pg-boss retry
  * sees them as not claimable and gives up. After 10 minutes no live job can
- * still hold the row: mark it FAILED and re-enqueue it, unless it is past the
- * 24h retry window, in which case it stays FAILED without re-enqueue. An
+ * still hold the row: mark it FAILED and re-enqueue it, unless it has no
+ * attempts left or is past the 24h retry window, in which case it stays FAILED
+ * without re-enqueue. An
  * at-most-once channel may already have acted on the request, so its rows also
  * stay FAILED (deliver.ts exhausted their attempts before sending).
  */
@@ -158,7 +196,7 @@ async function recoverStuckProcessing() {
   if (stuck.length === 0) return;
 
   const retryable = stuck.filter(
-    (d) => d.createdAt >= maxAgeThreshold && !getChannel(d.channel.type)?.atMostOnce,
+    (d) => d.attempts < MAX_RETRIES && d.createdAt >= maxAgeThreshold && !getChannel(d.channel.type)?.atMostOnce,
   );
   if (retryable.length > 0) await enqueue(retryable);
 
@@ -198,23 +236,22 @@ async function recoverLostFailedDeliveries() {
 }
 
 /**
- * STALE deliveries with 0 attempts older than 24 hours are past the retry
- * window - record why, once (the lastError guard keeps this from rewriting
- * the same rows every tick). They stay STALE; the worker's claim in
- * ./deliver.ts never sends anything older than 24 hours.
+ * STALE deliveries older than 24 hours are past the retry window - record why,
+ * once (the lastError guard keeps this from rewriting the same rows every
+ * tick). They stay STALE; the worker's claim in ./deliver.ts never sends
+ * anything older than 24 hours. The same goes for PENDING ones: a resent or
+ * rate-limited row with attempts > 0 whose job came too late.
  */
 async function expireUndeliveredDeliveries() {
   const maxAgeThreshold = new Date(Date.now() - MAX_DELIVERY_AGE_MS);
 
-  const { count } = await prisma.delivery.updateMany({
-    where: {
-      status: "STALE",
-      attempts: 0,
-      createdAt: { lt: maxAgeThreshold },
-      lastError: { not: EXPIRED_ERROR },
+  const count = await updateInBatches(
+    {
+      OR: [{ status: "STALE", lastError: { not: EXPIRED_ERROR } }, { status: "PENDING" }],
+      createdAt: { gte: new Date(Date.now() - EXPIRE_LOOKBACK_MS), lt: maxAgeThreshold },
     },
-    data: { lastError: EXPIRED_ERROR },
-  });
+    { status: "STALE", lastError: EXPIRED_ERROR },
+  );
 
   if (count > 0) {
     logger.warn({ count }, "Expired undelivered deliveries");

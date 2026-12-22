@@ -17,7 +17,9 @@ export function isPermanentChannelError(
 /**
  * Throws a standardized Error if the response is not ok. 4xx (other than 429)
  * is treated as permanent so pg-boss short-circuits retries on bad auth, bad
- * URLs, and malformed payloads. 429 and 5xx stay transient and get retried.
+ * URLs, and malformed payloads. 5xx stays transient and gets retried. So does 429,
+ * with the target's Retry-After as `retryAfterMs`: the worker reschedules it
+ * without using up an attempt.
  */
 export async function throwIfNotOk(
   res: Response,
@@ -32,7 +34,19 @@ export async function throwIfNotOk(
     res.status !== 429 && res.status >= 400 && res.status < 500
       ? new PermanentChannelError(msg)
       : new Error(msg);
-  throw Object.assign(err, { status: res.status });
+  throw Object.assign(err, {
+    status: res.status,
+    ...(res.status === 429 && { retryAfterMs: parseRetryAfter(res, body) }),
+  });
+}
+
+/** Seconds or an HTTP date from the header, else `retry_after` (seconds) from a Telegram or Discord body. */
+function parseRetryAfter(res: Response, body: string): number | undefined {
+  const value = res.headers.get("retry-after") ?? /"retry_after":\s*([\d.]+)/.exec(body)?.[1];
+  if (!value) return undefined;
+  const seconds = Number(value);
+  const ms = Number.isNaN(seconds) ? Date.parse(value) - Date.now() : seconds * 1000;
+  return Number.isNaN(ms) ? undefined : Math.max(0, ms);
 }
 
 /**

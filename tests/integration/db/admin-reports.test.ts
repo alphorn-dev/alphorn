@@ -70,7 +70,7 @@ async function seed() {
     },
   });
 
-  const message = await prisma.message.create({ data: { webhookId: wh.id, message: "SECRET-body" } });
+  const message = await prisma.message.create({ data: { webhookId: wh.id, organizationId: org1.id, message: "SECRET-body" } });
   for (const [status, createdAt] of [
     ["DELIVERED", "2026-12-16T02:00:00"],
     ["FAILED", "2026-12-10T00:00:00"],

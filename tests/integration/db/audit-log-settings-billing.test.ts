@@ -44,6 +44,20 @@ vi.mock("@/lib/billing/paddle", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/billing/paddle")>();
   return { ...actual, getPaddle: () => state.fakePaddle ?? actual.getPaddle() };
 });
+// The real purge, with a hook to act on the database while it runs.
+const purge = vi.hoisted(() => ({ during: async () => {}, calls: [] as string[][] }));
+vi.mock("@/worker/retention", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/worker/retention")>();
+  return {
+    ...actual,
+    deleteMessagesBefore: async (orgIds: string[], cutoff: Date) => {
+      purge.calls.push(orgIds);
+      const deleted = await actual.deleteMessagesBefore(orgIds, cutoff);
+      await purge.during();
+      return deleted;
+    },
+  };
+});
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
@@ -69,6 +83,8 @@ beforeEach(async () => {
   state.role = "owner";
   state.satisfies2FA = true;
   state.fakePaddle = null;
+  purge.during = async () => {};
+  purge.calls = [];
   await prisma.user.create({
     data: { id: state.userId, name: "Audit Actor", email: `actor-${suffix}@example.test` },
   });
@@ -301,6 +317,35 @@ describe("audit rows for settings and billing actions", () => {
     );
     expect(await prisma.organization.count({ where: { id: state.orgId } })).toBe(0);
     expect(await rows()).toHaveLength(0);
+    expect(purge.calls).toEqual([[state.orgId]]);
+  });
+
+  it("deleteProject purges nothing for a non-owner or a live subscription", async () => {
+    await prisma.member.updateMany({ where: { organizationId: state.orgId }, data: { role: "admin" } });
+    expect(await deleteProject()).toMatchObject({ ok: false });
+    await prisma.member.updateMany({ where: { organizationId: state.orgId }, data: { role: "owner" } });
+    const live = { plan: "pro", paddleSubscriptionId: `sub_${state.orgId}` };
+    await prisma.subscription.update({ where: { organizationId: state.orgId }, data: live });
+    expect(await deleteProject()).toMatchObject({ ok: false });
+    expect(purge.calls).toEqual([]);
+  });
+
+  it("deleteProject keeps a project whose subscription started during the purge", async () => {
+    purge.during = async () => {
+      await prisma.subscription.update({
+        where: { organizationId: state.orgId },
+        data: { plan: "pro", paddleSubscriptionId: `sub_${state.orgId}` },
+      });
+    };
+    expect(await deleteProject()).toMatchObject({ ok: false });
+    expect(await prisma.organization.count({ where: { id: state.orgId } })).toBe(1);
+  });
+
+  it("deleteProject succeeds when a parallel attempt already deleted the project", async () => {
+    purge.during = async () => {
+      await prisma.organization.delete({ where: { id: state.orgId } });
+    };
+    expect(await deleteProject()).toMatchObject({ ok: true });
   });
 });
 

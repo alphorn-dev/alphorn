@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
+import { enforceRateLimit, RateLimitError, reserveSlot } from "@/lib/rate-limit";
 
 describe("enforceRateLimit", () => {
   it("holds the cap under concurrent callers", async () => {
@@ -54,5 +54,36 @@ describe("enforceRateLimit", () => {
     const rows = await prisma.rateLimit.findMany({ orderBy: { id: "asc" }, select: { key: true } });
     expect(rows.map((r) => r.key)).toEqual(["app:t:hour", "203.0.113.9|/ok"]);
     await expect(enforceRateLimit("app:t:hour", 1, 60 * 60_000)).rejects.toBeInstanceOf(RateLimitError);
+  });
+});
+
+describe("reserveSlot", () => {
+  const far = () => Date.now() + 24 * 3_600_000;
+
+  it("spreads concurrent reservations over consecutive windows", async () => {
+    const slots = await Promise.all(Array.from({ length: 25 }, () => reserveSlot("t:slots", 10, 60_000, far())));
+    const perSlot = new Map<number, number>();
+    for (const slot of slots) perSlot.set(slot!, (perSlot.get(slot!) ?? 0) + 1);
+
+    const times = [...perSlot.keys()].sort((a, b) => a - b);
+    expect(times.map((t) => t - times[0])).toEqual([0, 60_000, 120_000]);
+    expect(times.map((t) => perSlot.get(t))).toEqual([10, 10, 5]);
+    expect(times[0]).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("starts over once the last reserved window has passed", async () => {
+    await prisma.rateLimit.create({
+      data: { id: "1", key: "t:idle", count: 3, lastRequest: BigInt(Date.now() - 61_000) },
+    });
+    const before = Date.now();
+    expect(await reserveSlot("t:idle", 3, 60_000, far())).toBeGreaterThanOrEqual(before);
+    expect(await prisma.rateLimit.findUniqueOrThrow({ where: { key: "t:idle" } })).toMatchObject({ count: 1 });
+  });
+
+  it("reserves nothing when no slot is free before the deadline", async () => {
+    await reserveSlot("t:late", 1, 60_000, far());
+    const before = await prisma.rateLimit.findUniqueOrThrow({ where: { key: "t:late" } });
+    expect(await reserveSlot("t:late", 1, 60_000, Date.now() + 30_000)).toBeNull();
+    expect(await prisma.rateLimit.findUniqueOrThrow({ where: { key: "t:late" } })).toEqual(before);
   });
 });
