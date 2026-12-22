@@ -2,7 +2,8 @@ import { createHmac } from "crypto";
 import { nanoid } from "nanoid";
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
-import { signOrganizationId } from "@/lib/billing/checkout-signature";
+import { signCheckout } from "@/lib/billing/checkout-signature";
+import { effectivePlan } from "@/lib/billing/subscription";
 
 // Real signature verification and event parsing: the events are signed here
 // exactly like Paddle signs them. Env must be set before the route (and
@@ -34,6 +35,7 @@ function subscriptionEvent(
     updatedAt?: string;
     customerId?: string;
     customData?: object | null;
+    period?: { starts_at: string; ends_at: string } | null;
   } = {},
 ) {
   const now = new Date().toISOString();
@@ -52,10 +54,10 @@ function subscriptionEvent(
       updated_at: opts.updatedAt ?? now,
       collection_mode: "automatic",
       billing_cycle: { interval: "month", frequency: 1 },
-      current_billing_period: {
-        starts_at: now,
-        ends_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-      },
+      current_billing_period:
+        opts.period === undefined
+          ? { starts_at: now, ends_at: new Date(Date.now() + 30 * 86_400_000).toISOString() }
+          : opts.period,
       items: [
         {
           status: "active",
@@ -71,14 +73,15 @@ function subscriptionEvent(
           },
         },
       ],
-      custom_data: opts.customData === undefined ? signedCustomData(orgId) : opts.customData,
+      custom_data:
+        opts.customData === undefined ? signedCustomData(orgId, opts.customerId) : opts.customData,
     },
   };
 }
 
 // customData as the billing page hands it to Paddle checkout.
-function signedCustomData(organizationId: string) {
-  return { organizationId, organizationSignature: signOrganizationId(organizationId) };
+function signedCustomData(organizationId: string, customerId = "ctm_test") {
+  return { organizationId, organizationSignature: signCheckout(organizationId, customerId) };
 }
 
 function packTransactionEvent(opts: { customerId: string; customData: object | null }) {
@@ -267,7 +270,7 @@ describe("Paddle webhook", () => {
 
   it("refuses a forged org id carrying a signature for another org", async () => {
     const attackerOrg = `org_${nanoid(10)}`;
-    const forged = { organizationId: orgId, organizationSignature: signOrganizationId(attackerOrg) };
+    const forged = { organizationId: orgId, organizationSignature: signCheckout(attackerOrg, "ctm_test") };
     expect((await deliver(subscriptionEvent("subscription.created", { customData: forged }))).status).toBe(200);
     expect((await subscription()).paddleCustomerId).toBeNull();
   });
@@ -294,14 +297,93 @@ describe("Paddle webhook", () => {
     await deliver(
       packTransactionEvent({
         customerId: "ctm_other",
-        customData: { organizationId: orgId, organizationSignature: signOrganizationId("org_other") },
+        customData: { organizationId: orgId, organizationSignature: signCheckout("org_other", "ctm_other") },
       }),
     );
     expect(await packs()).toBe(0);
 
     // Unsigned but bound to this customer, then signed: both credited.
     await deliver(packTransactionEvent({ customerId: "ctm_test", customData: { organizationId: orgId } }));
-    await deliver(packTransactionEvent({ customerId: "ctm_other", customData: signedCustomData(orgId) }));
+    await deliver(packTransactionEvent({ customerId: "ctm_other", customData: signedCustomData(orgId, "ctm_other") }));
     expect(await packs()).toBe(2);
+  });
+
+  const later = (ms: number) => new Date(Date.now() + ms).toISOString();
+  async function secondOrg() {
+    const id = `org_${nanoid(10)}`;
+    await prisma.organization.create({ data: { id, name: "Second project" } });
+    const sub = () => prisma.subscription.findUniqueOrThrow({ where: { organizationId: id } });
+    return { id, sub };
+  }
+
+  it("lets one Paddle customer pay for several projects", async () => {
+    const second = await secondOrg();
+    await deliver(subscriptionEvent("subscription.created"));
+    await deliver(
+      subscriptionEvent("subscription.created", {
+        id: "sub_b",
+        priceId: "pri_test_business",
+        customData: signedCustomData(second.id),
+      }),
+    );
+    expect(await subscription()).toMatchObject({ plan: "pro", paddleSubscriptionId: "sub_test", paddleCustomerId: "ctm_test" });
+    expect(await second.sub()).toMatchObject({ plan: "business", paddleSubscriptionId: "sub_b", paddleCustomerId: "ctm_test" });
+
+    // Without customData the subscription id still finds the right one; the customer alone does not.
+    await deliver(subscriptionEvent("subscription.paused", { id: "sub_b", status: "paused", customData: null, updatedAt: later(1000) }));
+    expect((await second.sub()).status).toBe("paused");
+    expect((await subscription()).status).toBe("active");
+    expect((await deliver(packTransactionEvent({ customerId: "ctm_test", customData: null }))).status).toBe(503);
+  });
+
+  it("refuses a checkout completed with another customer than the one it was signed for", async () => {
+    const event = subscriptionEvent("subscription.created", {
+      customerId: "ctm_victim",
+      customData: signedCustomData(orgId, "ctm_attacker"),
+    });
+    expect((await deliver(event)).status).toBe(200);
+    expect(await subscription()).toMatchObject({ plan: "free", paddleCustomerId: null });
+  });
+
+  it("ends the plan at once on an immediate cancellation and accepts a new subscription", async () => {
+    await deliver(subscriptionEvent("subscription.created"));
+    await deliver(subscriptionEvent("subscription.canceled", { status: "canceled", period: null, updatedAt: later(1000) }));
+    expect(effectivePlan(await subscription())).toBe("free");
+
+    await deliver(
+      subscriptionEvent("subscription.created", { id: "sub_second", priceId: "pri_test_business", updatedAt: later(2000) }),
+    );
+    expect(await subscription()).toMatchObject({ plan: "business", status: "active", paddleSubscriptionId: "sub_second" });
+  });
+
+  it("keeps a pack that was bought before the renewal event arrived", async () => {
+    const day = 86_400_000;
+    const oldPeriod = { starts_at: later(-30 * day), ends_at: later(-60_000) };
+    await deliver(subscriptionEvent("subscription.created", { period: oldPeriod, updatedAt: later(-30 * day) }));
+    await prisma.subscription.update({ where: { organizationId: orgId }, data: { purchasedPacks: 5 } });
+
+    await deliver(packTransactionEvent({ customerId: "ctm_test", customData: signedCustomData(orgId) }));
+    await deliver(packTransactionEvent({ customerId: "ctm_test", customData: signedCustomData(orgId) }));
+    // The packs of the ended period are gone, both new ones count.
+    expect((await subscription()).purchasedPacks).toBe(2);
+
+    const renewed = { starts_at: oldPeriod.ends_at, ends_at: later(30 * day) };
+    await deliver(subscriptionEvent("subscription.updated", { period: renewed }));
+    expect((await subscription()).purchasedPacks).toBe(2);
+
+    // The next renewal resets them as usual.
+    await deliver(
+      subscriptionEvent("subscription.updated", {
+        period: { starts_at: renewed.ends_at, ends_at: later(60 * day) },
+        updatedAt: later(30 * day),
+      }),
+    );
+    expect((await subscription()).purchasedPacks).toBe(0);
+  });
+
+  it("a stray status event does not touch a manual enterprise plan", async () => {
+    await prisma.subscription.update({ where: { organizationId: orgId }, data: { plan: "enterprise" } });
+    await deliver(subscriptionEvent("subscription.canceled", { status: "canceled", period: null }));
+    expect(await subscription()).toMatchObject({ plan: "enterprise", status: "active" });
   });
 });

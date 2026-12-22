@@ -58,7 +58,8 @@ export async function acceptInviteLink(token: string): Promise<ActionResult> {
       },
     });
 
-    await prisma.$transaction(async (tx) => {
+    // A member who opens the link does not use it up for the person it is meant for.
+    if (!existing) await prisma.$transaction(async (tx) => {
       // Claim atomically: two concurrent accepts of the same single-use link
       // both pass the usedAt check above, only one may get through here.
       const claimed = await tx.inviteLink.updateMany({
@@ -68,16 +69,14 @@ export async function acceptInviteLink(token: string): Promise<ActionResult> {
       if (claimed.count === 0) {
         throw new UserError("Invalid or already used invite link");
       }
-      if (!existing) {
-        await tx.member.create({
-          data: {
-            id: randomBytes(16).toString("hex"),
-            organizationId: inviteLink.organizationId,
-            userId: session.user.id,
-            role: inviteLink.role,
-          },
-        });
-      }
+      await tx.member.create({
+        data: {
+          id: randomBytes(16).toString("hex"),
+          organizationId: inviteLink.organizationId,
+          userId: session.user.id,
+          role: inviteLink.role,
+        },
+      });
     });
 
     if (!existing) {

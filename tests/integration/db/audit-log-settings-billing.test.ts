@@ -2,7 +2,7 @@ import { createHmac } from "crypto";
 import { nanoid } from "nanoid";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/db";
-import { signOrganizationId } from "@/lib/billing/checkout-signature";
+import { signCheckout } from "@/lib/billing/checkout-signature";
 
 // Paddle env must be set before the route (and paddleEnv's cache) is first imported.
 const SECRET = "pdl_test_webhook_secret";
@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth/server", () => {
   const session = () => ({
-    user: { id: state.userId, email: "actor@example.test" },
+    user: { id: state.userId, email: "actor@example.test", emailVerified: true },
     session: { activeOrganizationId: state.orgId },
   });
   return {
@@ -126,7 +126,10 @@ const TABLE: {
   {
     name: "startPlanChange",
     module: "billing",
-    run: () => startPlanChange("pro"),
+    run: () => {
+      state.fakePaddle = { customers: { list: () => ({ next: async () => [{ id: "ctm_test" }] }) } };
+      return startPlanChange("pro");
+    },
     action: "billing.plan_change.start",
     target: { type: "subscription", id: () => state.orgId },
     metadata: { plan: "pro" },
@@ -335,7 +338,7 @@ function paddleEvent(
           price: { id: PRO_PRICE, product_id: "pro_test", description: "Plan", tax_mode: "account_setting" },
         },
       ],
-      custom_data: { organizationId: state.orgId, organizationSignature: signOrganizationId(state.orgId) },
+      custom_data: { organizationId: state.orgId, organizationSignature: signCheckout(state.orgId, "ctm_test") },
     },
   };
 }
@@ -419,7 +422,7 @@ describe("audit rows for the Paddle webhook", () => {
           },
         ],
         payments: [],
-        custom_data: { organizationId: state.orgId, organizationSignature: signOrganizationId(state.orgId) },
+        custom_data: { organizationId: state.orgId, organizationSignature: signCheckout(state.orgId, "ctm_test") },
         created_at: now,
         updated_at: now,
       },

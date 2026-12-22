@@ -66,6 +66,20 @@ export function effectivePlan(
   return "free";
 }
 
+/**
+ * Bound to a Paddle subscription that still runs: any status but cancelled, or cancelled and
+ * not yet past its period end. Once it has ended, a new subscription or a manual plan may take over.
+ */
+export function isPaddleManaged(
+  sub: Pick<Subscription, "paddleSubscriptionId" | "status" | "currentPeriodEnd">,
+): boolean {
+  if (!sub.paddleSubscriptionId) return false;
+  return (
+    sub.status !== "cancelled" ||
+    (!!sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() > Date.now())
+  );
+}
+
 // Cached per React request so repeated billing lookups share one DB hit.
 //
 // A Subscription row is auto-created by a DB trigger (see migration

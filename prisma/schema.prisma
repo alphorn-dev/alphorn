@@ -150,7 +150,7 @@ model Member {
   role           String
   createdAt      DateTime @default(now())
 
-  @@index([organizationId])
+  @@unique([organizationId, userId])
   @@index([userId])
 }
 
@@ -345,7 +345,7 @@ model Subscription {
   organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   // Paddle identifiers (null for free plan or manual overrides)
-  paddleCustomerId      String?   @unique
+  paddleCustomerId      String?
   paddleSubscriptionId  String?   @unique
 
   // Plan: "free" | "pro" | "business"
@@ -374,6 +374,9 @@ model Subscription {
 
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
+
+  // Not unique: Paddle keeps one customer per email, who can pay for several projects.
+  @@index([paddleCustomerId])
 }
 
 // Messages received per org per UTC hour. Quota usage is summed from here

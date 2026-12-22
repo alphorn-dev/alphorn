@@ -575,6 +575,16 @@ export const auth = betterAuth({
       // Deletion goes through deleteProject() only, which refuses while a paid
       // Paddle subscription is still live.
       disableOrganizationDeletion: true,
+      organizationHooks: {
+        // Better Auth does not look; the unique key would answer 500.
+        beforeAcceptInvitation: async ({ user, organization: org }) => {
+          const member = await prisma.member.findFirst({
+            where: { organizationId: org.id, userId: user.id },
+            select: { id: true },
+          });
+          if (member) throw new APIError("BAD_REQUEST", { message: "You are already a member of this project" });
+        },
+      },
       ...(mailerReady && {
         sendInvitationEmail: async ({ id, email, organization: org, inviter }) => {
           const acceptUrl = `${requireBaseUrl()}/accept-invitation/${id}`;

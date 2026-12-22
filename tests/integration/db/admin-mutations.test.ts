@@ -206,6 +206,31 @@ describe("setManualPlan", () => {
     expect(await prisma.auditLog.count({ where: { organizationId: orgId } })).toBe(1);
   });
 
+  it("takes over from a Paddle subscription that has ended, but not from one that still runs out", async () => {
+    const orgId = await createOrg();
+    const where = { organizationId: orgId };
+    const ended = {
+      plan: "pro",
+      status: "cancelled",
+      paddleSubscriptionId: `sub_${nanoid(8)}`,
+      currentPeriodStart: new Date(Date.now() - 40 * 86_400_000),
+      purchasedPacks: 2,
+    };
+    await prisma.subscription.update({ where, data: { ...ended, currentPeriodEnd: new Date(Date.now() + 60_000) } });
+    expect(await setManualPlan(orgId, "enterprise")).toMatchObject({ ok: false });
+
+    await prisma.subscription.update({ where, data: { currentPeriodEnd: new Date(Date.now() - 60_000) } });
+    expect((await setManualPlan(orgId, "enterprise")).ok).toBe(true);
+    expect(await prisma.subscription.findUnique({ where })).toMatchObject({
+      plan: "enterprise",
+      status: "active",
+      paddleSubscriptionId: null,
+      currentPeriodStart: null,
+      currentPeriodEnd: null,
+      purchasedPacks: 0,
+    });
+  });
+
   it("refuses a Paddle-managed subscription and changes nothing", async () => {
     const orgId = await createOrg();
     await prisma.subscription.update({

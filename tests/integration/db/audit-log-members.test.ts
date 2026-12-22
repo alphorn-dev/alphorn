@@ -490,12 +490,13 @@ describe("server actions write exactly one row", () => {
       metadata: { via: "invite_link", role: "admin" },
     });
 
-    // An existing member uses a second link: claimed, but nobody joined.
+    // An existing member opens a second link: nobody joined, and the link stays usable.
     state.headers = owner.headers;
     unwrapOk(await membersActions.createInviteLink("member"));
     const second = await prisma.inviteLink.findFirstOrThrow({ where: { organizationId: orgId, usedAt: null } });
     state.headers = joiner.headers;
     expect(await newRows(orgId, async () => expect(await acceptInviteLink(second.token)).toEqual({ ok: true }))).toEqual([]);
+    expect((await prisma.inviteLink.findUniqueOrThrow({ where: { id: second.id } })).usedAt).toBeNull();
   });
 
   it("an invite link or invitation from an account locked since is refused", async () => {

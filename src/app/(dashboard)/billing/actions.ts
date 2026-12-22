@@ -10,18 +10,32 @@ import {
   countMessagesInPeriod,
   usagePeriodStart,
   limitsForSubscription,
+  effectivePlan,
 } from "@/lib/billing/subscription";
 import {
   getPaddlePriceId,
   getMessagePackPriceId,
   type PlanId,
 } from "@/lib/billing/plans";
-import { signOrganizationId } from "@/lib/billing/checkout-signature";
+import { signCheckout } from "@/lib/billing/checkout-signature";
 import { recordAudit } from "@/lib/audit";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 
 // Plans sold through Paddle checkout.
 const checkoutPlanSchema = z.enum(["pro", "business"], { error: "Invalid plan" });
+
+/**
+ * The Paddle customer of the signed-in user. Resolved here and signed into the checkout, because
+ * whoever is bound to a project can be opened in its billing portal: an email typed in the
+ * browser must not decide that. Paddle keeps one customer per email, so it is reused.
+ */
+async function paddleCustomerIdOf(user: { email: string; emailVerified: boolean }): Promise<string> {
+  const paddle = getPaddle();
+  if (!paddle) throw new UserError("Billing not configured");
+  if (!user.emailVerified) throw new UserError("Verify your email address first");
+  const [existing] = await paddle.customers.list({ email: [user.email] }).next();
+  return (existing ?? (await paddle.customers.create({ email: user.email }))).id;
+}
 
 export async function getBillingData() {
   const { orgId } = await requireAdminOrOwner();
@@ -89,8 +103,7 @@ export async function startPlanChange(
     | {
         kind: "checkout";
         priceId: string;
-        customerId: string | null;
-        email: string;
+        customerId: string;
         organizationId: string;
         organizationSignature: string;
       }
@@ -123,6 +136,9 @@ export async function startPlanChange(
         if (live.status === "paused") {
           throw new UserError("Your subscription is paused. Resume it via Manage billing first.");
         }
+        if (live.status === "past_due") {
+          throw new UserError("Your last payment failed. Update your payment method in the customer portal first.");
+        }
         // Paddle rejects item changes while a change (e.g. cancel) is scheduled.
         if (live.scheduledChange) {
           await paddle.subscriptions.update(live.id, { scheduledChange: null });
@@ -139,14 +155,14 @@ export async function startPlanChange(
       }
     }
 
+    const customerId = await paddleCustomerIdOf(session.user);
     await recordPlanChange();
     return {
       kind: "checkout" as const,
       priceId,
-      customerId: sub.paddleCustomerId,
-      email: session.user.email,
+      customerId,
       organizationId: orgId,
-      organizationSignature: signOrganizationId(orgId),
+      organizationSignature: signCheckout(orgId, customerId),
     };
   });
 }
@@ -155,8 +171,7 @@ export async function startPlanChange(
 export async function getMessagePackCheckoutData(): Promise<
   ActionResult<{
     priceId: string;
-    customerId: string | null;
-    email: string;
+    customerId: string;
     organizationId: string;
     organizationSignature: string;
   }>
@@ -164,12 +179,9 @@ export async function getMessagePackCheckoutData(): Promise<
   return runAction(async () => {
     const { session, orgId } = await requireAdminOrOwner();
 
-    const sub = await prisma.subscription.findUnique({
-      where: { organizationId: orgId },
-      select: { paddleCustomerId: true, paddleSubscriptionId: true },
-    });
-
-    if (!sub?.paddleSubscriptionId) {
+    const sub = await getOrCreateSubscription(orgId);
+    // A paused or ended subscription is on the free plan, where a pack adds nothing.
+    if (!sub.paddleSubscriptionId || effectivePlan(sub) === "free") {
       throw new UserError("No active subscription - upgrade first");
     }
 
@@ -178,19 +190,19 @@ export async function getMessagePackCheckoutData(): Promise<
       throw new UserError("Message pack price not configured");
     }
 
+    const customerId = sub.paddleCustomerId ?? (await paddleCustomerIdOf(session.user));
     return {
       priceId,
-      customerId: sub.paddleCustomerId,
-      email: session.user.email,
+      customerId,
       organizationId: orgId,
-      organizationSignature: signOrganizationId(orgId),
+      organizationSignature: signCheckout(orgId, customerId),
     };
   });
 }
 
 export async function getCustomerPortalUrl(): Promise<ActionResult<string>> {
   return runAction(async () => {
-    const { orgId } = await requireAdminOrOwner();
+    const { session, orgId } = await requireAdminOrOwner();
 
     const paddle = getPaddle();
     if (!paddle) throw new UserError("Billing not configured");
@@ -202,6 +214,20 @@ export async function getCustomerPortalUrl(): Promise<ActionResult<string>> {
 
     if (!sub?.paddleCustomerId) {
       throw new UserError("No billing customer yet - upgrade first");
+    }
+
+    // The portal shows everything the customer pays for. An admin of this project only may not
+    // see (or cancel) the customer's other projects, so then only the customer gets in.
+    const otherProjects = await prisma.subscription.count({
+      where: { paddleCustomerId: sub.paddleCustomerId, organizationId: { not: orgId } },
+    });
+    if (otherProjects > 0) {
+      const customer = await paddle.customers.get(sub.paddleCustomerId);
+      if (!session.user.emailVerified || customer.email.toLowerCase() !== session.user.email.toLowerCase()) {
+        throw new UserError(
+          "This project is paid by someone who also pays for other projects. Only they can open the customer portal.",
+        );
+      }
     }
 
     const portalSession = await paddle.customerPortalSessions.create(

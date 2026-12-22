@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { isBillingEnabled } from "@/lib/billing/paddle";
-import { effectivePlan, limitsForSubscription } from "@/lib/billing/subscription";
+import { effectivePlan, isPaddleManaged, limitsForSubscription } from "@/lib/billing/subscription";
 import { resolveEffectiveLimits } from "@/lib/billing/plans";
 import { hasStalledDeliveries } from "@/lib/health";
 
@@ -209,7 +209,7 @@ async function billingOf(organizationId: string) {
   };
   const effective = effectivePlan({ ...rest, paddleSubscriptionId });
   return {
-    subscription: { ...rest, effectivePlan: effective, paddleManaged: !!paddleSubscriptionId },
+    subscription: { ...rest, effectivePlan: effective, paddleManaged: isPaddleManaged({ ...rest, paddleSubscriptionId }) },
     limits: limitsForSubscription({ ...rest, paddleSubscriptionId }),
     // What an empty override falls back to: the plan's own limits, without overrides or packs.
     planDefaults: resolveEffectiveLimits(effective, {}),

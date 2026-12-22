@@ -145,6 +145,18 @@ describe("organization invitation acceptance", () => {
     expect(await asOwner.joined()).toBe(1);
   });
 
+  it("refuses an invitation for someone who is already a member, and keeps their one membership", async () => {
+    const { invitation, senderMember, accept, joined } = await invitedBy("owner", "admin");
+    const invitee = await prisma.user.findUniqueOrThrow({ where: { email: "invitee@example.com" } });
+    const membership = { organizationId: senderMember.organizationId, userId: invitee.id, role: "member" };
+    await prisma.member.create({ data: { id: nanoid(), ...membership } });
+
+    await expect(accept()).rejects.toMatchObject({ body: { message: "You are already a member of this project" } });
+    expect(await joined()).toBe(1);
+    expect((await prisma.invitation.findUniqueOrThrow({ where: { id: invitation.id } })).status).toBe("pending");
+    await expect(prisma.member.create({ data: { id: nanoid(), ...membership } })).rejects.toMatchObject({ code: "P2002" });
+  });
+
   it("answers an unknown invitation id with Better Auth's own error", async () => {
     const user = await signUp("invitee@example.com");
     await expect(

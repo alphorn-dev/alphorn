@@ -7,6 +7,7 @@ import { recordAudit } from "@/lib/audit";
 import { instanceAdminEmails, isInstanceAdmin } from "@/lib/auth/instance-admin";
 import { isBillingEnabled } from "@/lib/billing/paddle";
 import { enforcePlanLimits } from "@/lib/billing/enforce-limits";
+import { isPaddleManaged } from "@/lib/billing/subscription";
 import { logger } from "@/lib/logger";
 import type { PlanId } from "@/lib/billing/plans";
 import { recordSubscriptionTransition } from "@/lib/billing/subscription-events";
@@ -130,12 +131,12 @@ export async function setManualPlan(adminId: string, orgId: string, plan: PlanId
       where: { id: orgId },
       select: {
         name: true,
-        subscription: { select: { plan: true, status: true, paddleSubscriptionId: true, manualPlanExpiresAt: true } },
+        subscription: { select: { plan: true, status: true, currentPeriodEnd: true, paddleSubscriptionId: true, manualPlanExpiresAt: true } },
       },
     });
     if (!org) throw new UserError("Project not found");
     const sub = org.subscription;
-    if (sub?.paddleSubscriptionId) throw new UserError("This subscription is managed by Paddle");
+    if (sub && isPaddleManaged(sub)) throw new UserError("This subscription is managed by Paddle");
     // A missing row is an active free plan without an end date.
     const unchanged =
       (sub?.plan ?? "free") === plan &&
@@ -146,8 +147,16 @@ export async function setManualPlan(adminId: string, orgId: string, plan: PlanId
     if (sub) {
       // The condition is in the write, so a Paddle webhook that lands after the read above is not overwritten.
       const { count } = await tx.subscription.updateMany({
-        where: { organizationId: orgId, paddleSubscriptionId: null },
-        data: { plan, status: "active", manualPlanExpiresAt },
+        where: { organizationId: orgId, paddleSubscriptionId: sub.paddleSubscriptionId, status: sub.status },
+        data: {
+          plan,
+          status: "active",
+          manualPlanExpiresAt,
+          // Release an ended Paddle subscription with its period, or usage would count from that period on.
+          ...(sub.paddleSubscriptionId
+            ? { paddleSubscriptionId: null, currentPeriodStart: null, currentPeriodEnd: null, purchasedPacks: 0 }
+            : {}),
+        },
       });
       if (count === 0) throw new UserError("This subscription is managed by Paddle");
     } else {

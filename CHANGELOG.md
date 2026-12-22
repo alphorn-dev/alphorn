@@ -33,6 +33,9 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **The Webhooks page stays fast with many messages**: it counted the messages of every project on the instance to show those of one.
 - **Editing a webhook's channels twice in a row keeps the first change**: the card still showed the old channels after saving, and a second save restored them.
 - **Settings follow the project switcher**: after switching projects on the Settings page the form still held the previous project's name, and saving renamed the wrong project.
+- **A person is a member of a project only once**: someone already in a project could join it again through an email invitation, and removing them once left their access. Existing duplicates are merged when you upgrade, keeping the highest role (owner, then admin, then member). Check your member list if you removed or demoted someone who still had access.
+- **An invite link is not used up by a member who opens it**: it stays valid for the person it was meant for.
+- **Hosted billing (only with Paddle configured)**: one person can now pay for several projects; the second one was charged but not activated. A subscription cancelled with immediate effect ends at once and no longer blocks a new one. After a failed payment, the Billing page asks for a new payment method instead of offering an upgrade that did nothing. Message packs bought right at a renewal are kept, and a paused subscription can no longer buy one. A cancellation of another subscription no longer touches a manually set enterprise plan, and instance admins can set a plan again once a Paddle subscription has ended. The Paddle API key now also needs the `customer.read` and `customer.write` permissions.
 
 ### Security
 
@@ -42,6 +45,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **Notifications from known senders no longer contain the raw payload**: when a recognized event had no detail text (for example a new Shopify customer or a Supabase row without an `id`), up to 4000 characters of the JSON body went to your channels, including email addresses, phone numbers and row values. They now show the title and "No further details.". Unrecognized payloads and templates still fall back to the JSON. A channel filter that matched on that JSON in the message text needs to become a payload filter.
 - **Invitations stop working when their sender loses access**: an email invitation is refused once the person who sent it is no longer an owner or admin of the project, as invite links already were. A removed admin could get back in through an invitation they had sent earlier. With `DISABLE_SIGNUP=true` such an invitation no longer allows creating an account either. Invitations from people who have left or been demoted must be sent again.
 - **Sign-in limits hold for their full 10 minutes**: the counters behind the password sign-in limits per account, and behind the limit of one "you already have an account" email per hour, could be deleted after about a minute, which allowed far more attempts than intended.
+- **Hosted billing: a checkout is tied to the Paddle customer of the signed-in user**: completing it with someone else's email address could link that person's Paddle customer, and with it their billing portal, to another project. If a customer pays for several projects, only that person can open the portal; other admins can still cancel their own project's subscription.
 
 ## [2.0.0] - 2026-12-13
 
