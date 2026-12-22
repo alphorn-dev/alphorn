@@ -143,9 +143,6 @@ const ORG_AUDIT: Record<string, (r: Row, body: Row, from: string | undefined) =>
       },
     ];
   },
-  "/organization/leave": async (r) => [
-    { orgId: String(r.organizationId), action: "member.leave", target: await memberTarget(r), metadata: { role: String(r.role) } },
-  ],
   "/organization/update": async (r, body, from) => {
     const data = (body.data ?? {}) as Row;
     const target = { type: "project", id: String(r.id), name: str(r.name) };

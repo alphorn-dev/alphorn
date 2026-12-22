@@ -1,2 +1,4 @@
--- Keep this the only statement of the file: CONCURRENTLY does not run in a transaction.
-CREATE INDEX CONCURRENTLY "Message_organizationId_createdAt_idx" ON "Message"("organizationId", "createdAt");
+-- Not CONCURRENTLY: it waits for every older snapshot, and a second instance waiting for Prisma's
+-- migration lock holds one, so the two deadlock and the migration stays failed. New messages wait
+-- while the index is built.
+CREATE INDEX "Message_organizationId_createdAt_idx" ON "Message"("organizationId", "createdAt");

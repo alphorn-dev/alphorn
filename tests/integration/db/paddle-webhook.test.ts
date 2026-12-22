@@ -356,6 +356,26 @@ describe("Paddle webhook", () => {
     expect(await subscription()).toMatchObject({ plan: "business", status: "active", paddleSubscriptionId: "sub_second" });
   });
 
+  it("does not carry packs over to a new subscription", async () => {
+    await deliver(subscriptionEvent("subscription.created"));
+    await prisma.subscription.update({ where: { organizationId: orgId }, data: { purchasedPacks: 3 } });
+    // Paddle reports an ended subscription without a period.
+    await deliver(subscriptionEvent("subscription.updated", { status: "canceled", period: null, updatedAt: later(500) }));
+    await deliver(subscriptionEvent("subscription.canceled", { status: "canceled", period: null, updatedAt: later(1000) }));
+    await deliver(subscriptionEvent("subscription.created", { id: "sub_second", updatedAt: later(2000) }));
+    expect(await subscription()).toMatchObject({ paddleSubscriptionId: "sub_second", purchasedPacks: 0 });
+  });
+
+  it.each(["subscription.canceled", "subscription.updated"])("a late %s of a released subscription leaves a manual plan alone", async (type) => {
+    await deliver(subscriptionEvent("subscription.created"));
+    await prisma.subscription.update({
+      where: { organizationId: orgId },
+      data: { plan: "business", status: "active", paddleSubscriptionId: null, paddleUpdatedAt: null, currentPeriodStart: null, currentPeriodEnd: null },
+    });
+    await deliver(subscriptionEvent(type, { status: "canceled", period: null, updatedAt: later(1000) }));
+    expect(await subscription()).toMatchObject({ plan: "business", status: "active", paddleSubscriptionId: null });
+  });
+
   it("keeps a pack that was bought before the renewal event arrived", async () => {
     const day = 86_400_000;
     const oldPeriod = { starts_at: later(-30 * day), ends_at: later(-60_000) };

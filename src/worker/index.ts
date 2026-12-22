@@ -5,6 +5,7 @@ import { FAILURE_ALERT_QUEUE, type FailureAlertJobData } from "./failure-notifie
 import { startSweep } from "./sweep";
 import { startAuditRetention, startRetentionSweep } from "./retention";
 import { startPlanExpiry } from "./plan-expiry";
+import { startQuotaWarnings } from "./quota-warning";
 import type { Job } from "pg-boss";
 import { logger } from "@/lib/logger";
 
@@ -86,6 +87,7 @@ export async function startWorker() {
   startRetentionSweep();
   startAuditRetention();
   startPlanExpiry();
+  startQuotaWarnings();
 
   logger.info({ component: "worker", concurrency }, "Worker started");
 }

@@ -153,6 +153,12 @@ export async function startPlanChange(
         if (live.scheduledChange || !hasPlan) await recordPlanChange();
         return { kind: "changed" as const };
       }
+      // The event that says so may arrive after those of the new subscription, which are ignored
+      // while this one counts as running.
+      await prisma.subscription.updateMany({
+        where: { organizationId: orgId, paddleSubscriptionId: live.id },
+        data: { status: "cancelled", currentPeriodEnd: new Date() },
+      });
     }
 
     const customerId = await paddleCustomerIdOf(session.user);

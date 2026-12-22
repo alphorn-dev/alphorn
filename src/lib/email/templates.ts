@@ -66,6 +66,33 @@ export function passwordResetEmailTemplate(url: string): string {
   `);
 }
 
+export function quotaWarningEmailTemplate(args: {
+  projectName: string;
+  used: number;
+  limit: number;
+  /** Start of the next usage period, when known. */
+  resetsAt: Date | null;
+  appUrl: string;
+}): string {
+  const n = (value: number) => value.toLocaleString("en-US");
+  const reached = args.used >= args.limit;
+  const until = args.resetsAt
+    ? ` until ${args.resetsAt.toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}`
+    : "";
+  return layout(`
+    <h2 style="margin:0 0 8px;font-size:18px;color:#18181b">${reached ? "Message quota reached" : "Message quota almost used up"}</h2>
+    <p style="margin:0 0 4px;font-size:14px;color:#52525b;line-height:1.6">Your project <strong>${escapeHtml(args.projectName)}</strong> has used ${n(args.used)} of the ${n(args.limit)} messages of the current period.</p>
+    <p style="margin:0 0 4px;font-size:14px;color:#52525b;line-height:1.6">${
+      reached
+        ? `New messages are rejected${until}, unless you get a larger quota.`
+        : `Once the quota is used up, new messages are rejected${until}.`
+    }</p>
+    <p style="margin:0 0 4px;font-size:14px;color:#52525b;line-height:1.6">To get a larger quota, switch to this project in Alphorn and open Billing.</p>
+    ${button(args.appUrl, "Open Alphorn")}
+    <p style="margin:0;font-size:12px;color:#a1a1aa">You get this email because you are an owner or admin of this project.</p>
+  `);
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")

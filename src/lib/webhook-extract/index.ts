@@ -116,7 +116,7 @@ function stringifyBody(body: Record<string, unknown>): string {
 }
 
 function finalize(result: ExtractResult): ExtractResult {
-  const title = result.title ? cut(result.title, TITLE_MAX) : null;
+  const title = result.title?.trim() ? cut(result.title, TITLE_MAX) : null;
   const message = cut(result.message, MESSAGE_MAX);
   return {
     title,

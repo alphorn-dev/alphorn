@@ -15,13 +15,13 @@ Receive webhooks, route messages to 20+ channels, filter with a powerful rule DS
 
 ---
 
-Alphorn is an open source notification router. Point any service that can send a webhook at Alphorn, and it will fan the message out to Slack, Discord, Telegram, Email, PagerDuty, Opsgenie, and multiple other destinations - with filtering, retries, rate limits, and delivery history built in.
+Alphorn is an open source notification router. Point any service that can send a webhook at Alphorn, and it will fan the message out to Slack, Discord, Telegram, Email, PagerDuty, Jira Service Management, and multiple other destinations - with filtering, retries, rate limits, and delivery history built in.
 
 Think of it as a self-hosted alternative to commercial notification hubs, built on a boring, scalable stack (PostgreSQL + Next.js + pg-boss) that you can run yourself.
 
 ## Features
 
-- **20+ delivery channels** - Slack, Discord, Microsoft Teams, Telegram, Mattermost, Rocket.Chat, Google Chat, Zulip, Matrix, ntfy, Gotify, Pushover, PagerDuty, Opsgenie, Twilio SMS, Vonage SMS, SMTP, SendGrid, Mailgun, generic Webhook, SSE, and more.
+- **20+ delivery channels** - Slack, Discord, Microsoft Teams, Telegram, Mattermost, Rocket.Chat, Google Chat, Zulip, Matrix, ntfy, Gotify, Pushover, PagerDuty, Jira Service Management, Opsgenie, Twilio SMS, Vonage SMS, SMTP, SendGrid, Mailgun, generic Webhook, SSE, and more.
 - **Powerful filter DSL** - route messages by priority, tags, title, body, or payload fields. Regex supported (safely).
 - **Reliable delivery** - pg-boss queue with retries (5 attempts, exponential backoff), permanent vs. transient error handling, 7-day job retention.
 - **Real-time streaming** - SSE endpoint for live event feeds. Dedicated SSE server for horizontally scaled deployments.

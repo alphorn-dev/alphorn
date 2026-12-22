@@ -156,7 +156,8 @@ export async function reserveCodeAttempt(userId: string): Promise<void> {
 export async function secondFactorAfter(ctx: Ctx): Promise<void> {
   const path = ctx.path;
   if (path === PASSKEY_SIGN_IN_PATH) return dropPreviousSession(ctx);
-  if (!SECOND_FACTOR_PROOF_PATHS.includes(path) && !FACTOR_REMOVAL_PATHS.includes(path)) return;
+  const signsOutOthers = FACTOR_REMOVAL_PATHS.includes(path) || path === "/change-password";
+  if (!SECOND_FACTOR_PROOF_PATHS.includes(path) && !signsOutOthers) return;
   // Only act on a positive success: any error must never prove a factor. A wrong code was
   // already counted in secondFactorBefore.
   if (!endpointSucceeded(ctx.context.returned)) return;
@@ -175,8 +176,8 @@ export async function secondFactorAfter(ctx: Ctx): Promise<void> {
   }
 
   // Removing a factor (e.g. after losing a device) signs out every other session: they may
-  // have proven exactly that factor.
-  if (FACTOR_REMOVAL_PATHS.includes(path)) {
+  // have proven exactly that factor. So does a new password: whoever knew the old one is out.
+  if (signsOutOthers) {
     await prisma.session.deleteMany({ where: { userId, id: { not: s.session.id } } });
   }
 

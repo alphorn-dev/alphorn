@@ -4,8 +4,26 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ## [Unreleased]
 
+### Before you upgrade
+
+Nothing needs to be reconfigured to start this version, but a few things behave differently. Check these first; details are in the sections below.
+
+- **Back up the database**: the first start changes every stored message once (a few minutes with millions of messages) and deletes stored sign-in tokens of GitHub, Google, Microsoft and OIDC.
+- **Let the first start finish**: with many stored messages, raise the health check timeout of your platform and don't restart the container while it migrates. If you run several containers (web, worker, SSE), start one first and the others when it is up: they give up after about 10 seconds of waiting. Incoming webhooks wait while the last step builds an index. If a migration was interrupted, the next start stops with `P3009` and the name of the migration. Run this once in the image with the same `DATABASE_URL`, then start again: `cd /opt/prisma && node node_modules/prisma/build/index.js migrate resolve --rolled-back <migration name>`.
+- **Channels whose URL redirects now fail** instead of being shown as delivered: enter the final URL.
+- **Very complex regex filters may no longer match**: check channels that use large repeats such as `.{0,500}`.
+- **Message filters that matched on raw JSON may no longer match** for recognized senders, whose notifications no longer contain it: use a payload filter instead.
+- **Pending email invitations stop working** if the person who sent them is no longer an owner or admin.
+- **Mentions such as `@channel` in webhook text no longer notify anyone** in chat channels.
+
 ### Added
 
+- **Jira Service Management channel**: creates alerts in Jira Service Management, for teams that move from Opsgenie, which Atlassian ends on December 15, 2027. It needs the key of an API integration in your team's Operations settings. The Opsgenie channel stays.
+- **See and end your sessions**: Profile > Security lists the devices signed in to your account and signs out one or all others.
+- **Leave a project**: Profile > Account lists your projects, and you can leave those you don't own.
+- **Delete old messages on self-hosted instances**: set `MESSAGE_RETENTION_DAYS` on the worker to delete messages and their deliveries after that many days. Without it messages are kept forever, as before.
+- **Message quota warnings** (hosted only): owners and admins get an email when their project has used 80 % and 100 % of its message quota. It is sent by the worker, which needs the `SMTP_*` variables.
+- **Confirmation after connecting GitHub**: the new webhook's page says that GitHub is connected and what is still missing.
 - **Audit log for every project**: owners and admins see who changed what in their project and when, in a new Audit log tab in Settings. It records changes to webhooks, channels, project settings, members and invitations, and billing (including message packs and a suspended GitHub installation), each with the person, the time and the IP address, and never with channel credentials, keys or message content. You can filter by action and person and load older entries. Entries are kept for 365 days and then deleted.
 - **Admin panel for the operator of an instance**: set `INSTANCE_ADMIN_EMAILS` to a comma-separated list of email addresses and the accounts with those addresses get an Admin area with an overview, projects and users. It replaces manual SQL for the Enterprise plan and the limit overrides, and shell access for resetting a second factor: set a plan or limit overrides (with Paddle configured), reset a user's second factor, sign them out everywhere or mark their email as verified (not for an address on the admin list). Admins need a second factor (passkey or authenticator app; a sign-in through the configured OIDC provider counts, as for the project two-factor policy) and a verified email address (verified by email, which needs SMTP, or by signing in with an OAuth or OIDC provider). List an address only once its account exists: a listed address cannot be registered with a password, only through an OAuth or OIDC provider, so nobody can claim it before its owner does. The area does not show message content or channel configuration. Every change to a project lands in that project's audit log as "Alphorn admin". A Reports page charts the whole instance over the last 30 days, 13 weeks or 12 months: registrations and total users, new projects, webhooks and channels, messages and deliveries, channel types, the busiest projects and, with Paddle configured, plans and subscription changes. Without the variable the area does not exist.
 - **Admin panel: delivery failures and an operator log**: instance admins see, for the last 24 hours or 7 days, which channels of which projects fail most, per channel and per channel type, plus the deliveries stuck in the queue (no error texts or message contents). An Admin log lists every change an instance admin made (plan and limit changes, second-factor resets, sign-outs, email verification, locks) with who did it; it is kept for 365 days and is never visible to projects.
@@ -20,11 +38,12 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Changed
 
+- **Changing your password signs you out on all other devices**, as resetting it already did.
 - **The dashboard counts the last 30 days** instead of all time, and its cards open the matching messages.
 - **Large message lists stop counting at 10,000**: they show "10,000+" and page up to there. Use the date filter to reach older messages. The tag filter offers the 200 most used tags of the last 30 days.
 - **Pages with deliveries in progress refresh less often**: every 5 seconds for the first minute, then every 30 seconds, and not at all in a background tab.
-- **Expired data is cleaned up automatically, also on self-hosted instances**: an hourly job deletes sessions 7 days and invite links 90 days after they expire, hourly usage counters after 400 days, and deleted webhooks and channels after 400 days once they have no messages or deliveries left. Messages are not affected: self-hosted instances still keep them forever.
-- **The database is migrated in batches on the first start**: every stored message gets its project id, so an instance with millions of messages takes a few minutes to start once. In a rolling upgrade, instances of the previous version keep working meanwhile.
+- **Expired data is cleaned up automatically, also on self-hosted instances**: an hourly job deletes sessions 7 days and invite links 90 days after they expire, hourly usage counters after 400 days, and deleted webhooks and channels after 400 days once they have no messages or deliveries left. Messages are not affected: self-hosted instances keep them forever unless you set `MESSAGE_RETENTION_DAYS`.
+- **The database is migrated in batches on the first start**: every stored message gets its project id, so an instance with millions of messages takes a few minutes to start once. In a rolling upgrade, instances of the previous version keep working meanwhile; only new messages wait while the last step builds an index.
 - **Failure notifications are grouped**: the first failed delivery of a channel alerts at once, further failures of that channel are combined into at most one notification per 15 minutes, with their number. An outage no longer floods the notification channel.
 - **The channel that receives failure notifications can't be deleted or disabled** until you choose another one or "None" in the project settings. Before, the notifications silently stopped.
 - **Notifications with an empty body now arrive**: most channels refused the blank text, so a short standard text is sent instead.
@@ -64,7 +83,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **The standalone SSE server delivers large notifications correctly**: payloads close to the 1 MB webhook limit were rejected, and non-ASCII characters in large payloads could be garbled. If you changed `WEBHOOK_MAX_BODY_BYTES`, set the same value on the SSE server.
 - **Failure notifications are no longer lost when their target is busy or briefly down**, and deliveries that expire or get stuck now trigger one too, for example after a longer worker downtime.
 - **Resending a delivery can no longer send it twice** when the worker or another resend picks it up at the same moment. Deliveries of deleted channels can't be resent.
-- **Retries no longer open duplicate PagerDuty or Opsgenie alerts or repeat Matrix messages.** Separate notifications and manual resends still arrive separately.
+- **Retries no longer open duplicate PagerDuty or Opsgenie alerts or repeat Matrix messages**, also when a manual resend is retried. Separate notifications and manual resends still arrive separately.
 - **A queue error no longer creates duplicate messages**: a stored message is confirmed to the sender and delivered later by the worker.
 - **Email deliveries fail visibly when the mail server rejects some of the recipients**: they were shown as delivered.
 - **SSE channels work with the egress proxy and the standalone SSE server together**: publishing to `SSE_SERVER_URL` no longer goes through `EGRESS_PROXY_URL`, which refuses internal addresses. Channel URLs entered by users still go through the proxy.
@@ -88,6 +107,7 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ### Security
 
+- **A requested email change ends with the session that requested it**: the link in the email worked for up to an hour without being signed in, even after you had changed the password and signed out all other devices, so someone who knew the old password could still take over the account. The link now needs a signed-in session of the same account.
 - **A member role is exactly owner, admin or member**: the organization API also accepted a combined role such as `owner,member`. With it an owner could get past the limit of free projects on a hosted instance, or delete their account and leave a shared project without an owner. Such values are now rejected.
 - **Project names are limited to 100 characters on every path**: creating or renaming a project through the API directly accepted longer names than the settings page.
 - **Complex filter regexes can no longer stall the server**: one filter could block an instance for minutes. Filter regexes now have a complexity limit, per regex and per filter, and saving one above it shows a clear error (use `.*` instead of a large repeat such as `.{0,500}`). Regexes on payload fields look at the first 4,000 characters of the value. Filters you already saved keep working, on a shorter part of the text if they are above the limit, but extremely large ones (for example several `{0,1000}` repeats) no longer match: check channels that use such patterns.

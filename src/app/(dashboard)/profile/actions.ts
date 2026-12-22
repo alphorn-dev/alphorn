@@ -21,6 +21,8 @@ import {
 import { z } from "zod";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 import { deleteMessagesBefore } from "@/worker/retention";
+import { idSchema } from "@/lib/schemas";
+import { revalidatePath } from "next/cache";
 
 const passwordSchema = z.string().max(1024);
 const newEmailSchema = z.string().trim().max(254).pipe(z.email("Enter a valid email address"));
@@ -281,5 +283,41 @@ export async function deleteAccount(passwordArg?: string): Promise<ActionResult<
       });
     }
     return { ok: true };
+  });
+}
+
+/** Signs out one other session of the user, or all others without an id. Never the current one. */
+export async function signOutOtherSessions(sessionIdArg?: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { session, user } = await requireSession();
+    const sessionId = idSchema.optional().parse(sessionIdArg);
+    const { count } = await prisma.session.deleteMany({
+      where: { userId: user.id, AND: [{ id: { not: session.id } }, ...(sessionId ? [{ id: sessionId }] : [])] },
+    });
+    if (count > 0) void security.sessionRevoked({ userId: user.id, reason: "user", ...(await requestContext()) });
+    revalidatePath("/profile");
+  });
+}
+
+/** Leaves a project the user doesn't own. Works for projects they are locked out of by the 2FA rule. */
+export async function leaveProject(organizationIdArg: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { user } = await requireSession();
+    const organizationId = idSchema.parse(organizationIdArg);
+    const member = await prisma.member.findFirst({ where: { organizationId, userId: user.id }, select: { id: true, role: true } });
+    if (!member) throw new UserError("You are not a member of this project");
+    if (member.role === "owner") throw new UserError("Transfer the ownership in the project's settings first");
+    // Only with the role just read: an ownership transfer running in parallel must not end with
+    // the new owner gone.
+    const { count } = await prisma.member.deleteMany({ where: { id: member.id, role: member.role } });
+    if (count === 0) throw new UserError("Your role in this project has just changed. Please try again.");
+    await recordAudit({
+      orgId: organizationId,
+      actor: { type: "user", userId: user.id },
+      action: "member.leave",
+      target: { type: "user", id: user.id, name: user.name },
+      metadata: { role: member.role },
+    });
+    revalidatePath("/profile");
   });
 }

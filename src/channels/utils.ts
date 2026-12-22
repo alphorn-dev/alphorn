@@ -66,11 +66,11 @@ export function basicAuthHeader(user: string, pass: string): string {
 
 /**
  * Idempotency key for providers that drop repeats: the same for every automatic retry of a
- * delivery or failure alert. Manual resends and channel tests must arrive again; they are the
- * sends without a trace and get a new key each time.
+ * delivery or failure alert. A manual resend must arrive again, so it brings a key of its own;
+ * channel tests have neither that nor a trace and get a new key each time.
  */
 export function idempotencyKey(context: DeliveryContext): string {
-  return context.trace ? context.deliveryId : crypto.randomUUID();
+  return context.idempotencyKey ?? (context.trace ? context.deliveryId : crypto.randomUUID());
 }
 
 /** Joins a base URL (trailing slash optional) with a path (leading slash optional). */

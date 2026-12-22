@@ -355,6 +355,14 @@ function belongsToOtherLiveSubscription(
   return !!existing && existing.paddleSubscriptionId !== subscriptionId && isPaddleManaged(existing);
 }
 
+/**
+ * True when the org has moved on from this subscription (a manual plan or a newer subscription):
+ * its end, reported late, must not end what replaced it.
+ */
+function isReleased(existing: { paddleSubscriptionId: string | null } | null, subscriptionId: string): boolean {
+  return !!existing && existing.paddleSubscriptionId !== subscriptionId;
+}
+
 async function handleSubscriptionUpdate(
   tx: Tx,
   data: SubscriptionNotification,
@@ -456,10 +464,18 @@ async function handleSubscriptionUpdate(
     return;
   }
 
+  if (rawStatus === "canceled" && isReleased(existing, data.id)) {
+    log.info({ organizationId, subscriptionId: data.id }, "Ignoring the end of a released subscription");
+    return;
+  }
+
+  // A new subscription also starts a new period: the ended one may have left no period start.
   const billingPeriodChanged =
-    existing?.currentPeriodStart &&
-    periodStart &&
-    existing.currentPeriodStart.getTime() !== periodStart.getTime();
+    !!existing &&
+    ((!!existing.paddleSubscriptionId && existing.paddleSubscriptionId !== data.id) ||
+      (!!existing.currentPeriodStart &&
+        !!periodStart &&
+        existing.currentPeriodStart.getTime() !== periodStart.getTime()));
 
   await tx.subscription.upsert({
     where: { organizationId },
@@ -559,6 +575,11 @@ async function handleSubscriptionStatus(
       { organizationId, subscriptionId: data.id, status },
       "Dropping out-of-order status event",
     );
+    return;
+  }
+
+  if (status === "cancelled" && isReleased(existing, data.id)) {
+    log.info({ organizationId, subscriptionId: data.id }, "Ignoring the end of a released subscription");
     return;
   }
 

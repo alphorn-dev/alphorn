@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { authClient } from "@/lib/auth/client";
+import { authClient, signOut } from "@/lib/auth/client";
 import { generateOrgSlug } from "@/lib/org-slug";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -76,9 +76,22 @@ export default function NewProjectPage() {
                 />
               </div>
             </CardContent>
-            <CardFooter>
+            <CardFooter className="flex-col gap-2">
               <Button type="submit" className="w-full" disabled={creating}>
                 {creating ? "Creating..." : "Create project"}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full"
+                onClick={async () => {
+                  await signOut();
+                  // Hard reload to drop all client state from the old session.
+                  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+                  window.location.href = "/sign-in";
+                }}
+              >
+                Sign out
               </Button>
             </CardFooter>
           </form>

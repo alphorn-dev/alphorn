@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { DeliveryStatus } from "@/generated/prisma/client";
@@ -227,7 +228,9 @@ async function requeue(orgId: string, ids: string[], from: DeliveryStatus[]): Pr
 
   const queue = await getQueue();
   await Promise.all(
-    rows.map((d) => queue.send(DELIVERY_QUEUE, { deliveryId: d.id }, { group: { id: d.channelId } })),
+    rows.map((d) =>
+      queue.send(DELIVERY_QUEUE, { deliveryId: d.id, idempotencyKey: randomUUID() }, { group: { id: d.channelId } }),
+    ),
   );
   return rows.length;
 }

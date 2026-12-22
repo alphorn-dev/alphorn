@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "@/channels/discord";
 import "@/channels/matrix";
 import "@/channels/ntfy";
+import "@/channels/jira-service-management";
 import "@/channels/opsgenie";
 import "@/channels/pagerduty";
 import "@/channels/sendgrid";
@@ -34,13 +35,17 @@ describe("deduplication key", () => {
   const cases: [string, unknown, (r: { url: string; body: string }) => string][] = [
     ["pagerduty", { routingKey: "k", severity: "error" }, (r) => JSON.parse(r.body).dedup_key],
     ["opsgenie", { apiKey: "k", region: "us", priority: "P3" }, (r) => JSON.parse(r.body).alias],
+    ["jira-service-management", { apiKey: "k", priority: "P3" }, (r) => JSON.parse(r.body).alias],
     ["matrix", { homeserverUrl: "https://m.example", accessToken: "t", roomId: "!r:x" }, (r) => r.url.split("/").at(-1)!],
   ];
 
   it.each(cases)("%s: same for a retry, different otherwise", async (type, config, key) => {
     expect(key(await request(type, config))).toBe("d1");
     expect(key(await request(type, config, note, { ...first, deliveryId: "d2" }))).toBe("d2");
-    // Manual resends, failure alerts and test messages have no trace: they must arrive again.
+    // A manual resend must arrive again, but its own retries must not.
+    const resend: DeliveryContext = { channelId: "c", deliveryId: "d1", idempotencyKey: "r1" };
+    expect(key(await request(type, config, note, resend))).toBe("r1");
+    // Test messages have neither: they must arrive every time.
     const manual: DeliveryContext = { channelId: "c", deliveryId: "d1" };
     const keys = [key(await request(type, config, note, manual)), key(await request(type, config, note, manual))];
     expect(new Set([...keys, "d1", undefined]).size).toBe(4);
@@ -84,5 +89,30 @@ describe("smaller channel issues", () => {
   it("sendgrid ignores empty recipients", async () => {
     const { body } = await request("sendgrid", { apiKey: "k", from: "f@example.com", to: "a@example.com, b@example.com, " });
     expect(JSON.parse(body).personalizations[0].to).toEqual([{ email: "a@example.com" }, { email: "b@example.com" }]);
+  });
+});
+
+describe("jira service management", () => {
+  it("creates an alert at Atlassian with the integration key", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const handler = getChannel("jira-service-management")!;
+    const config = handler.configSchema.parse({ apiKey: " key " });
+    await handler.send(config, { title: "Disk full", message: "m".repeat(20_000), priority: 5 }, first);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("https://api.atlassian.com/jsm/ops/integration/v2/alerts");
+    expect(init.headers.Authorization).toBe("GenieKey key");
+    const body = JSON.parse(init.body);
+    expect(body).toMatchObject({ alias: "d1", message: "Disk full", priority: "P1", source: "Alphorn" });
+    expect(body.description).toHaveLength(15_000);
+  });
+
+  it("fails for good with a wrong key", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("{}", { status: 401 })));
+    const handler = getChannel("jira-service-management")!;
+    const config = handler.configSchema.parse({ apiKey: "k" });
+    const err = await handler.send(config, note, first).then(() => undefined, (e: unknown) => e);
+    expect(isPermanentChannelError(err)).toBe(true);
   });
 });

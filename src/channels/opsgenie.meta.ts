@@ -7,6 +7,8 @@ export const meta: ChannelMeta = {
   icon: "opsgenie",
   hasTest: true,
   setupGuide: [
+    "Atlassian ends Opsgenie on December 15, 2027. If you have moved to Jira Service Management, use that channel instead.",
+    "",
     "**Step 1: Create an API integration**",
     "In Opsgenie, go to **Settings** > **Integration List** > **API** > **Add**.",
     "",

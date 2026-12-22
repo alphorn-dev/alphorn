@@ -34,4 +34,33 @@ describe("with a mail server", () => {
     expect(await requestEmailChange(PASSWORD, "free@example.com")).toEqual(ok);
     await vi.waitFor(() => expect(state.sent.map((m) => m.to)).toEqual(["free@example.com"]));
   });
+
+  it("the link of an email change needs a session of that user", async () => {
+    const body = { email: "victim@example.com", password: PASSWORD };
+    await auth.api.signUpEmail({ body: { ...body, name: "V" } });
+    const { id } = await prisma.user.update({ where: { email: body.email }, data: { emailVerified: true } });
+    const signIn = async () => {
+      const { headers } = await auth.api.signInEmail({ body, returnHeaders: true });
+      return new Headers({ cookie: headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") });
+    };
+    const [other, own] = [await signIn(), await signIn()];
+
+    state.headers = other;
+    state.sent = [];
+    await requestEmailChange(PASSWORD, "attacker@example.com");
+    await vi.waitFor(() => expect(state.sent).toHaveLength(1));
+    const url = new URL(/href="([^"]+)"/.exec(state.sent[0].html)![1].replaceAll("&amp;", "&"));
+
+    // A new password signs the requesting session out; its link must not work any more.
+    await auth.api.changePassword({ headers: own, body: { currentPassword: PASSWORD, newPassword: "another-horse-battery-2" } });
+    for (const headers of [new Headers(), other]) {
+      const res = await auth.handler(new Request(url, { headers }));
+      expect([res.status, res.headers.get("location")]).toEqual([302, "/sign-in?error=email_change_signed_out"]);
+    }
+    const email = async () => (await prisma.user.findUniqueOrThrow({ where: { id } })).email;
+    expect(await email()).toBe(body.email);
+
+    await auth.handler(new Request(url, { headers: own }));
+    expect(await email()).toBe("attacker@example.com");
+  });
 });

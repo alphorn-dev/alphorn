@@ -1,6 +1,6 @@
 # Alphorn
 
-Self-hostable notification router. Receives webhooks (generic, GitHub App, known sources), filters them with a rule DSL and delivers to 24 channels (Slack, Discord, Email, Telegram, etc.) via a Postgres-backed job queue. Hosted SaaS at app.alphorn.dev, AGPL for self-hosters.
+Self-hostable notification router. Receives webhooks (generic, GitHub App, known sources), filters them with a rule DSL and delivers to 25 channels (Slack, Discord, Email, Telegram, etc.) via a Postgres-backed job queue. Hosted SaaS at app.alphorn.dev, AGPL for self-hosters.
 
 ## Stack
 
@@ -30,7 +30,7 @@ Always `pnpm` (version pinned in `packageManager`, also in the `Dockerfile`), ne
 
 - **Scalable**: multiple web and worker instances run behind a load balancer. All shared state lives in PostgreSQL or S3-compatible storage, never the local filesystem or process memory (caches must be invalidatable across instances, see `webhook-cache.ts`).
 - **Self-hostable**: minimize external dependencies; only standard infra users can run themselves (Postgres, MinIO for S3). Every integration (SMTP, Sentry, OTel, Pulseward, Paddle, GitHub App, OAuth) must stay optional and off when unconfigured.
-- **Hosted vs self-hosted**: `isHostedAlphorn()` (`src/lib/is-hosted.ts`, host header check) gates SaaS-only behavior. Billing, plan limits and per-plan retention only apply when hosted; self-hosted has no billing and the per-plan message retention sweep is disabled. Audit log and operator log rows are the exception: deleted after a fixed 365 days on hosted and self-hosted alike (`src/worker/retention.ts`).
+- **Hosted vs self-hosted**: `isHostedAlphorn()` (`src/lib/is-hosted.ts`, host header check) gates SaaS-only behavior. Billing, plan limits and per-plan retention only apply when hosted; self-hosted has no billing and keeps messages forever unless `MESSAGE_RETENTION_DAYS` is set. Audit log and operator log rows are the exception: deleted after a fixed 365 days on hosted and self-hosted alike (`src/worker/retention.ts`).
 
 ## Security boundaries handled outside the app
 

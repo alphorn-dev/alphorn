@@ -35,6 +35,7 @@ export const AUDIT_ACTIONS = {
   "billing.cancel": "Subscription cancelled",
   "billing.message_pack.purchase": "Message packs purchased",
   "billing.message_pack.reset": "Message packs expired",
+  "billing.quota_warning": "Message quota warning sent",
   "subscription.created": "Subscription created",
   "subscription.cancelled": "Subscription cancelled by Paddle",
   "subscription.paused": "Subscription paused",

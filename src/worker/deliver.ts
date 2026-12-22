@@ -55,6 +55,8 @@ export class DeliveryRetryError extends Error {}
 export interface DeliveryJobData {
   deliveryId: string;
   trace?: string[];
+  /** New for every manual resend, the same for its retries. */
+  idempotencyKey?: string;
   /** Send slot already reserved for this job, in ms. */
   slot?: number;
   /** How often the target answered 429 so far. */
@@ -247,6 +249,7 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
       channelPublicId: delivery.channel.publicId,
       deliveryId: delivery.id,
       trace: data.trace,
+      idempotencyKey: data.idempotencyKey,
     });
 
     await prisma.delivery.update({
@@ -277,7 +280,7 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
       if (at < deadline) {
         await reschedule(
           delivery,
-          { deliveryId: data.deliveryId, trace: data.trace, rateLimited: rateLimited + 1 },
+          { ...data, slot: undefined, rateLimited: rateLimited + 1 },
           at,
           errorMessage,
         );

@@ -41,7 +41,7 @@ it("counts at most 10,000 matches and says that there are more", async () => {
 
   auth.orgId = await seed([{}, {}]);
   expect(await getMessagesForOrg()).toMatchObject({ total: 2, totalCapped: false });
-});
+}, 30_000); // 10,001 inserts
 
 it("offers the 200 most used recent tags of the project, sorted by name", async () => {
   auth.orgId = await seed([

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nanoid } from "nanoid";
 import { prisma } from "@/lib/db";
-import { deleteMessagesBefore, startAuditRetention } from "@/worker/retention";
+import { deleteMessagesBefore, startAuditRetention, startRetentionSweep } from "@/worker/retention";
 import { createDeliveryFixture } from "../helpers/factories";
 
 async function seedOrgWithMessages(ages: number[]) {
@@ -124,5 +124,37 @@ describe("startAuditRetention: expired rows", () => {
       expect((await prisma.channel.findMany()).map((c) => c.id).sort()).toEqual(["active", "recent", old.channelId].sort());
     }, 5000);
     expect(await prisma.delivery.count()).toBe(1);
+  });
+});
+
+describe("startRetentionSweep: self-hosted", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  function run(days: string) {
+    vi.stubEnv("PADDLE_API_KEY", undefined);
+    vi.stubEnv("MESSAGE_RETENTION_DAYS", days);
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    startRetentionSweep();
+  }
+
+  it("deletes messages older than MESSAGE_RETENTION_DAYS in every project, but no usage counters", async () => {
+    const a = await seedOrgWithMessages([91, 89]);
+    const b = await seedOrgWithMessages([400]);
+    const hour = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
+    await prisma.usageCounter.create({ data: { organizationId: a.orgId, hour, count: 5 } });
+    run("90");
+    await vi.waitFor(async () => expect(await prisma.message.count({ where: { webhookId: b.webhookId } })).toBe(0));
+    expect(await prisma.message.count({ where: { webhookId: a.webhookId } })).toBe(1);
+    expect(await prisma.usageCounter.count({ where: { organizationId: a.orgId, hour } })).toBe(1);
+  });
+
+  it.each(["", "0", "-1", "1.5", "abc", "90d"])("keeps everything for %j", async (days) => {
+    const a = await seedOrgWithMessages([5000]);
+    run(days);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await prisma.message.count({ where: { webhookId: a.webhookId } })).toBe(1);
   });
 });

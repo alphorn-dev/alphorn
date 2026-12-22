@@ -1,4 +1,3 @@
-import { headers } from "next/headers";
 import { createSecurity, type Security } from "@pulseward/security";
 import { clientCountry, clientIp } from "@pulseward/security/next";
 import { clientIp as resolveClientIp } from "./http/client-ip";
@@ -49,5 +48,7 @@ export function requestContextFrom(h: Headers) {
 
 /** Same, for events from server actions and server components. */
 export async function requestContext() {
+  // Not at the top: worker.mjs bundles this file and Node cannot load next/headers there.
+  const { headers } = await import("next/headers");
   return requestContextFrom(await headers());
 }

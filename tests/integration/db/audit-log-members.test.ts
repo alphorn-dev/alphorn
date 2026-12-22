@@ -15,7 +15,7 @@
  * | members-actions getMembers/getInvitations/getInviteLinks | none (reads)               | -           | -                      |
  * | invite/[token] acceptInviteLink               | /organization/set-active (not audited)| action      | member.join            |
  * | accept-invitation/[id] acceptInvitation       | /organization/accept-invitation       | hook        | member.join            |
- * | HTTP only (no server action)                  | /organization/leave                   | hook        | member.leave           |
+ * | profile leaveProject                          | none (/organization/leave is disabled) | action      | member.leave           |
  * | profile deleteAccount (shared projects)       | none (prisma.$transaction)            | action      | member.leave           |
  * | HTTP only (updateProjectName uses Prisma)     | /organization/update                  | hook        | project.rename / project.settings.update |
  *
@@ -48,7 +48,7 @@ import { security, requestContextFrom } from "@/lib/security";
 import * as membersActions from "@/app/(dashboard)/settings/members-actions";
 import { acceptInviteLink } from "@/app/(auth)/invite/[token]/actions";
 import { acceptInvitation } from "@/app/(auth)/accept-invitation/[id]/actions";
-import { deleteAccount } from "@/app/(dashboard)/profile/actions";
+import { deleteAccount, leaveProject } from "@/app/(dashboard)/profile/actions";
 
 const PASSWORD = "correct-horse-battery-1";
 
@@ -72,6 +72,7 @@ const EXCLUDED = {
   "messages/actions.ts sendTestMessage": "message and delivery activity is a non-goal",
   "profile/actions.ts requestEmailChange": "account-level, Pulseward only",
   "profile/actions.ts confirmPasswordForPasskey": "account-level, Pulseward only",
+  "profile/actions.ts signOutOtherSessions": "account-level, Pulseward only",
 };
 
 type User = { userId: string; email: string; name: string; headers: Headers };
@@ -289,11 +290,12 @@ describe("Better Auth endpoints (the HTTP route) write exactly one row through t
     expect(state.headerCalls).toBe(0);
   });
 
-  it("leaveOrganization -> member.leave", async () => {
+  it("leaveProject -> member.leave", async () => {
     const { orgId, other } = await project();
-    const row = await oneRow(orgId, () =>
-      auth.api.leaveOrganization({ headers: other.headers, body: { organizationId: orgId } }),
-    );
+    // An owner stays: the project would be left without one.
+    expect(await leaveProject(orgId)).toMatchObject({ ok: false });
+    state.headers = other.headers;
+    const row = await oneRow(orgId, () => leaveProject(orgId));
     expect(row).toMatchObject({
       actorUserId: other.userId,
       action: "member.leave",

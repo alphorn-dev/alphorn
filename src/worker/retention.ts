@@ -37,9 +37,20 @@ async function inBatches(deleteBatch: () => Promise<number>): Promise<number> {
   }
 }
 
+/** Self-hosted: MESSAGE_RETENTION_DAYS, or null to keep messages forever (unset or invalid). */
+function selfHostedRetentionDays(): number | null {
+  const raw = process.env.MESSAGE_RETENTION_DAYS?.trim();
+  if (!raw) return null;
+  if (/^[1-9]\d{0,4}$/.test(raw)) return Number(raw);
+  logger.error({ component: "retention" }, "MESSAGE_RETENTION_DAYS must be a whole number from 1 to 99999, no messages are deleted");
+  return null;
+}
+
 export function startRetentionSweep() {
-  if (!isBillingEnabled()) {
-    logger.info({ component: "retention" }, "Retention sweep disabled (self-hosted)");
+  const billing = isBillingEnabled();
+  const fixedDays = billing ? null : selfHostedRetentionDays();
+  if (!billing && fixedDays === null) {
+    logger.info({ component: "retention" }, "Retention sweep disabled, messages are kept forever");
     return;
   }
 
@@ -48,7 +59,7 @@ export function startRetentionSweep() {
   async function sweep() {
     void heartbeat(process.env.HEARTBEAT_RETENTION_URL, "start");
     try {
-      // SaaS mode: sweep per-org based on plan retention
+      // Hosted: per project, by plan. Self-hosted: the same period for all.
       const orgs = await prisma.organization.findMany({
         select: {
           id: true,
@@ -74,9 +85,11 @@ export function startRetentionSweep() {
       const orgIdsByRetentionDays = new Map<number, string[]>();
       for (const org of orgs) {
         // Effective plan: a paused or lapsed subscription retains like free.
-        const retentionDays = org.subscription
-          ? limitsForSubscription(org.subscription).retentionDays
-          : getPlanLimits("free").retentionDays;
+        const retentionDays =
+          fixedDays ??
+          (org.subscription
+            ? limitsForSubscription(org.subscription).retentionDays
+            : getPlanLimits("free").retentionDays);
         if (retentionDays === null) continue; // unlimited retention
         const orgIds = orgIdsByRetentionDays.get(retentionDays);
         if (orgIds) {
@@ -106,10 +119,13 @@ export function startRetentionSweep() {
       }
 
       // Usage counters only matter for the current billing period (at most
-      // ~31 days); keep two months for support lookups.
-      const counterCutoff = new Date();
-      counterCutoff.setDate(counterCutoff.getDate() - 62);
-      await prisma.usageCounter.deleteMany({ where: { hour: { lt: counterCutoff } } });
+      // ~31 days); keep two months for support lookups. Self-hosted keeps them
+      // for the admin reports (deleteExpiredRows).
+      if (billing) {
+        const counterCutoff = new Date();
+        counterCutoff.setDate(counterCutoff.getDate() - 62);
+        await prisma.usageCounter.deleteMany({ where: { hour: { lt: counterCutoff } } });
+      }
       void heartbeat(process.env.HEARTBEAT_RETENTION_URL, "success");
     } catch (err) {
       logger.error({ component: "retention", err }, "Retention sweep failed");

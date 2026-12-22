@@ -18,6 +18,7 @@ import { meta as rocketchat } from "./rocketchat.meta";
 import { meta as zulip } from "./zulip.meta";
 import { meta as pagerduty } from "./pagerduty.meta";
 import { meta as opsgenie } from "./opsgenie.meta";
+import { meta as jiraServiceManagement } from "./jira-service-management.meta";
 import { meta as sendgrid } from "./sendgrid.meta";
 import { meta as mailgun } from "./mailgun.meta";
 import { meta as vonageSms } from "./vonage-sms.meta";
@@ -54,6 +55,7 @@ const channelMeta: ChannelMeta[] = [
   zulip,
   pagerduty,
   opsgenie,
+  jiraServiceManagement,
   sendgrid,
   mailgun,
   vonageSms,

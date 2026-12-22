@@ -22,6 +22,7 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 import { getCustomerPortalUrl, getMessagePackCheckoutData, startPlanChange } from "@/app/(dashboard)/billing/actions";
 import { verifyCheckoutSignature } from "@/lib/billing/checkout-signature";
+import { isPaddleManaged } from "@/lib/billing/subscription";
 import { prisma } from "@/lib/db";
 
 // Paddle at its SDK boundary: one customer per email.
@@ -66,6 +67,19 @@ describe("Paddle customer of a checkout", () => {
       expect(customerId).toBe("ctm_alice");
       expect(verifyCheckoutSignature(organizationId, customerId, organizationSignature)).toBe(true);
     }
+  });
+
+  it("ends a subscription Paddle already cancelled, so the new one's events are not refused", async () => {
+    await prisma.subscription.update({
+      where: { organizationId: state.orgId },
+      data: { ...paid("sub_a"), currentPeriodEnd: new Date(Date.now() + 86_400_000) },
+    });
+    (state.paddle as { subscriptions: unknown }).subscriptions = {
+      get: async () => ({ id: "sub_a", status: "canceled", scheduledChange: null, items: [] }),
+    };
+    expect(await startPlanChange("pro")).toMatchObject({ ok: true, data: { kind: "checkout" } });
+    const sub = await prisma.subscription.findUniqueOrThrow({ where: { organizationId: state.orgId } });
+    expect(isPaddleManaged(sub)).toBe(false);
   });
 
   it("needs a verified email address", async () => {

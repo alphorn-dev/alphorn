@@ -14,6 +14,15 @@ const otelHook = path.relative(
   root,
   fileURLToPath(import.meta.resolve("@opentelemetry/instrumentation/hook.mjs")),
 );
+
+// An import Node cannot resolve would only show when the container starts (MODE=worker, MODE=sse).
+for (const bundle of ["worker.mjs", "sse-server.mjs", "otel.mjs"]) {
+  for (const [, name] of fs.readFileSync(bundle, "utf8").matchAll(/^(?:import|export) (?:[^"\n]* from )?"([^"]+)";$/gm)) {
+    const url = import.meta.resolve(name);
+    if (url.startsWith("file:") && !fs.existsSync(fileURLToPath(url))) throw new Error(`${bundle} imports ${name}, which Node cannot load`);
+  }
+}
+
 const { fileList } = await nft.nodeFileTrace(["worker.mjs", "sse-server.mjs", "otel.mjs", otelHook], { base: root });
 
 for (const rel of fileList) {

@@ -1,5 +1,6 @@
 -- Keep this the only statement of the file: the COMMIT per batch is not allowed otherwise. It
--- keeps row locks short on a large table, and a run that was interrupted continues.
+-- keeps row locks short on a large table. A run that was interrupted continues where it stopped,
+-- after `prisma migrate resolve --rolled-back` (see CHANGELOG.md, 2.1.0).
 DO $$
 DECLARE
   last_id uuid := '00000000-0000-0000-0000-000000000000';

@@ -123,10 +123,27 @@ const ORG_PATHS_WITHOUT_2FA = new Set([
   "/organization/reject-invitation",
   "/organization/get-invitation",
   "/organization/list-user-invitations",
-  "/organization/leave",
 ]);
 
 type OrgCtx = Parameters<typeof getSessionFromCtx>[0];
+
+/**
+ * The link that confirms a new email address needs a session of that user. Better Auth accepts it
+ * without one, so a change requested by someone who has since been signed out (new password, "sign
+ * out all other devices") would still go through and hand them the account. The payload is read
+ * unverified: this only adds a refusal, the endpoint checks the signature.
+ */
+async function assertEmailChangeSession(ctx: Parameters<Parameters<typeof createAuthMiddleware>[0]>[0]): Promise<void> {
+  let claims: { updateTo?: unknown; userId?: unknown } | null;
+  try {
+    claims = JSON.parse(Buffer.from(String(ctx.query?.token).split(".")[1] ?? "", "base64url").toString());
+  } catch {
+    return; // not a token: the endpoint refuses it
+  }
+  if (!claims?.updateTo) return;
+  const session = await getSessionFromCtx(ctx, { disableRefresh: true, disableCookieCache: true });
+  if (session?.user.id !== claims.userId) throw ctx.redirect("/sign-in?error=email_change_signed_out");
+}
 
 // Never matches a project (ids are nanoids): stands in for a slug that resolves to none.
 const UNKNOWN_ORG = "~unknown-project~";
@@ -422,8 +439,9 @@ export const auth = betterAuth({
     },
   },
   // HTTP only (auth.api calls still work): email changes go through requestEmailChange() in
-  // profile/actions.ts, which checks the current password first.
-  disabledPaths: ["/change-email"],
+  // profile/actions.ts, which checks the current password first; leaving a project through
+  // leaveProject() there, which cannot leave it without an owner.
+  disabledPaths: ["/change-email", "/organization/leave"],
   account: {
     accountLinking: {
       enabled: true,
@@ -582,6 +600,8 @@ export const auth = betterAuth({
         if (email && newPassword) assertStrongPassword(email, newPassword);
         return;
       }
+
+      if (ctx.path === "/verify-email") return assertEmailChangeSession(ctx);
 
       if (ctx.path === "/reset-password") {
         const newPassword = ctx.body?.newPassword as string | undefined;
