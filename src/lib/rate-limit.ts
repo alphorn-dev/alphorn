@@ -9,9 +9,9 @@ export class RateLimitError extends Error {
 }
 
 // One atomic upsert so the cap holds under concurrent workers. Semantics:
-// the window restarts when the last accepted request is older than windowMs;
-// a rejected request never bumps lastRequest, so hammering cannot extend the
-// window. `count` may exceed `limit` (rejections still increment it) - only
+// a fixed window that starts with its first request and ends windowMs later,
+// whatever happens in between; `lastRequest` (Better Auth's column name) holds
+// that start. `count` may exceed `limit` (rejections still increment it) - only
 // `count <= limit` means accepted.
 export async function enforceRateLimit(
   key: string,
@@ -31,7 +31,7 @@ export async function enforceRateLimit(
         ELSE "RateLimit"."count" + 1
       END,
       "lastRequest" = CASE
-        WHEN "RateLimit"."lastRequest" < ${cutoff} OR "RateLimit"."count" < ${limit} THEN ${now}
+        WHEN "RateLimit"."lastRequest" < ${cutoff} THEN ${now}
         ELSE "RateLimit"."lastRequest"
       END
     RETURNING "count", "lastRequest"

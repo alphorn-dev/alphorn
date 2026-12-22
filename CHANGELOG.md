@@ -23,11 +23,25 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **OpenAI and Perplexity webhooks are no longer shown as Stripe events**: both send an `object: "event"` envelope, which the Stripe detection claimed when no Stripe signature header was present. The same holds for any other service that uses this envelope.
 - **Alchemy webhooks for Bitcoin, Dogecoin and Stellar are readable**: Address Activity on these networks came out with an empty amount and transaction; they now show direction, amount and address, and a reorged Bitcoin or Dogecoin transaction is marked with priority 4.
 - **Delivery statistics of a deleted channel are no longer readable**: a project member who still had the link to a deleted channel could open its delivery counts and last error.
+- **Notifications are no longer lost when a channel URL redirects**: on a 301 or 302 redirect (303 for any method) the message was dropped, but the delivery was shown as delivered. Such deliveries now fail with a message asking for the final URL. If a channel starts failing after the update, enter its final URL (for example `https://` instead of `http://`, or with the trailing slash). Redirects that keep the message (307, 308, and 301/302 for channels that send `PUT`) still work.
+- **Email channels retry temporary rejections**: greylisting and other temporary (4xx) answers of a mail server were treated as final, and the email was never sent.
+- **A payload with a field named `toString` no longer fails**: a payload filter on such an object answered with a 500 error, and the message was lost.
+- **Line breaks are kept in Email and Matrix messages**: multi-line notifications were shown as one long line.
+- **A backlog of deliveries is worked off at once**: after each delivery a worker slot could wait up to 30 seconds although more were queued, so a burst or the queue left after a downtime took many minutes.
+- **Channel send limits no longer delay traffic that stays below them**: under steady traffic to Slack, Telegram, Discord or Google Chat the limit's window never ended, and deliveries waited up to a minute without need.
+- **GitLab job events are readable**: they show the job, its status, branch, stage, failure reason and link; a failed job gets priority 4 unless it is allowed to fail.
+- **The Webhooks page stays fast with many messages**: it counted the messages of every project on the instance to show those of one.
+- **Editing a webhook's channels twice in a row keeps the first change**: the card still showed the old channels after saving, and a second save restored them.
+- **Settings follow the project switcher**: after switching projects on the Settings page the form still held the previous project's name, and saving renamed the wrong project.
 
 ### Security
 
 - **A member role is exactly owner, admin or member**: the organization API also accepted a combined role such as `owner,member`. With it an owner could get past the limit of free projects on a hosted instance, or delete their account and leave a shared project without an owner. Such values are now rejected.
 - **Project names are limited to 100 characters on every path**: creating or renaming a project through the API directly accepted longer names than the settings page.
+- **Complex filter regexes can no longer stall the server**: one filter could block an instance for minutes. Filter regexes now have a complexity limit, per regex and per filter, and saving one above it shows a clear error (use `.*` instead of a large repeat such as `.{0,500}`). Regexes on payload fields look at the first 4,000 characters of the value. Filters you already saved keep working, on a shorter part of the text if they are above the limit, but extremely large ones (for example several `{0,1000}` repeats) no longer match: check channels that use such patterns.
+- **Notifications from known senders no longer contain the raw payload**: when a recognized event had no detail text (for example a new Shopify customer or a Supabase row without an `id`), up to 4000 characters of the JSON body went to your channels, including email addresses, phone numbers and row values. They now show the title and "No further details.". Unrecognized payloads and templates still fall back to the JSON. A channel filter that matched on that JSON in the message text needs to become a payload filter.
+- **Invitations stop working when their sender loses access**: an email invitation is refused once the person who sent it is no longer an owner or admin of the project, as invite links already were. A removed admin could get back in through an invitation they had sent earlier. With `DISABLE_SIGNUP=true` such an invitation no longer allows creating an account either. Invitations from people who have left or been demoted must be sent again.
+- **Sign-in limits hold for their full 10 minutes**: the counters behind the password sign-in limits per account, and behind the limit of one "you already have an account" email per hour, could be deleted after about a minute, which allowed far more attempts than intended.
 
 ## [2.0.0] - 2026-12-13
 

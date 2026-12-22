@@ -132,6 +132,25 @@ function gitlab(kind: string, body: Body): AutoResult {
       );
     }
 
+    case "job": {
+      const status = str(body, "build_status");
+      const stage = str(body, "build_stage");
+      const url = str(body, "project.web_url");
+      const id = num(body, "build_id");
+      const allowed = body.build_allow_failure === true;
+      return result(
+        `Job ${str(body, "build_name") || "unknown"} ${status || "updated"} on ${str(body, "ref")}`,
+        lines(
+          stage ? `Stage: ${stage}` : "",
+          // GitLab sends "unknown_failure" for jobs that did not fail.
+          status === "failed" ? `Reason: ${str(body, "build_failure_reason") || "unknown"}${allowed ? " (allowed to fail)" : ""}` : "",
+          url && id !== null ? `${url}/-/jobs/${id}` : url
+        ),
+        status === "failed" && !allowed ? 4 : null,
+        status
+      );
+    }
+
     case "release": {
       const tag = str(body, "tag");
       const name = str(body, "name");

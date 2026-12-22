@@ -31,7 +31,9 @@ export async function startWorker() {
   const concurrency = Number(process.env.WORKER_CONCURRENCY) || 20;
   await queue.work<DeliveryJobData>(
     DELIVERY_QUEUE,
-    { localConcurrency: concurrency },
+    // With NOTIFY on, a slot otherwise sleeps out the 30 s backstop poll after every job, even
+    // with more jobs waiting: one insert of many jobs sends a single notification.
+    { localConcurrency: concurrency, burstWhenBatchFull: true },
     async (jobs: Job<DeliveryJobData>[]) => {
       await Promise.all(
         jobs.map(async (job) => {

@@ -100,7 +100,7 @@ export async function getWebhooksForOrg() {
 
   // Never ship key material (apiKeyHash) or channel configs (credentials) to
   // the list view - it only renders names, counts, and status.
-  return prisma.webhook.findMany({
+  const webhooks = await prisma.webhook.findMany({
     where: { organizationId: orgId, deletedAt: null },
     select: {
       id: true,
@@ -116,10 +116,18 @@ export async function getWebhooksForOrg() {
           channel: { select: { name: true } },
         },
       },
-      _count: { select: { messages: true } },
     },
     orderBy: { createdAt: "desc" },
   });
+  // Not a relation _count in the query above: Prisma turns that into a GROUP BY over the
+  // whole Message table, every project included.
+  const counts = await prisma.message.groupBy({
+    by: ["webhookId"],
+    where: { webhookId: { in: webhooks.map((w) => w.id) } },
+    _count: { _all: true },
+  });
+  const messagesByWebhook = new Map(counts.map((c) => [c.webhookId, c._count._all]));
+  return webhooks.map((w) => ({ ...w, _count: { messages: messagesByWebhook.get(w.id) ?? 0 } }));
 }
 
 export async function getWebhookById(rawId: string) {

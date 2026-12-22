@@ -11,9 +11,9 @@ import { isMailerConfigured, sendMail } from "../email/mailer";
 import { oidcProviderId, sessionSatisfies2FA } from "./two-factor-policy";
 import { secondFactorAfter, secondFactorBefore } from "./second-factor-hooks";
 import { PASSKEY_SIGN_IN_PATH, SSO_SIGN_IN_PATHS } from "./second-factor";
-import { canCreateUser } from "./signup";
+import { canCreateUser, isInvitationSenderActive } from "./signup";
 import { instanceAdminEmails } from "./instance-admin";
-import { throttleSignIn } from "./sign-in-throttle";
+import { LONGEST_RATE_LIMIT_WINDOW_MS, throttleSignIn } from "./sign-in-throttle";
 import { microsoftEmailVerified } from "./microsoft-email";
 import { clientIp } from "../http/client-ip";
 import { enforceRateLimit, RateLimitError } from "../rate-limit";
@@ -204,12 +204,17 @@ function assertProjectName(name: unknown): void {
   }
 }
 
-/** An invitation only carries the authority of whoever sent it: none while that account is locked. */
 async function assertInviterActive(ctx: OrgCtx): Promise<void> {
   const id = (ctx.body as { invitationId?: unknown } | undefined)?.invitationId;
   if (typeof id !== "string") return;
-  const locked = await prisma.invitation.count({ where: { id, inviter: { disabledAt: { not: null } } } });
-  if (locked > 0) throw new APIError("FORBIDDEN", { message: "This invitation is no longer valid" });
+  const invitation = await prisma.invitation.findUnique({
+    where: { id },
+    select: { organizationId: true, inviterId: true, role: true },
+  });
+  if (!invitation) return; // the endpoint itself rejects unknown ids
+  if (!(await isInvitationSenderActive(invitation))) {
+    throw new APIError("FORBIDDEN", { message: "This invitation is no longer valid" });
+  }
 }
 
 /**
@@ -431,6 +436,11 @@ export const auth = betterAuth({
   rateLimit: {
     enabled: true,
     storage: "database",
+    customRules: {
+      // Limits no endpoint: request paths start with "/", so this key never matches. Its window
+      // only keeps Better Auth's cleanup from deleting the counters of enforceRateLimit().
+      "keep-app-counters": { window: LONGEST_RATE_LIMIT_WINDOW_MS / 1000, max: 100 },
+    },
   },
   databaseHooks: {
     session: {

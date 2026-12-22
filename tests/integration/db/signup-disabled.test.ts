@@ -64,6 +64,21 @@ describe("DISABLE_SIGNUP", () => {
     expect((await signUp("late@example.com")).status).toBe(403);
   });
 
+  it("rejects sign-up when the sender of the invitation is no longer an admin", async () => {
+    const owner = await headersFor(await signUp("owner@example.com"));
+    const org = (await auth.api.createOrganization({
+      headers: owner,
+      body: { name: "Acme", slug: `acme-${nanoid(8)}` },
+    })) as { id: string };
+    await auth.api.createInvitation({
+      headers: owner,
+      body: { organizationId: org.id, email: "invitee@example.com", role: "member" },
+    });
+    await prisma.member.updateMany({ where: { organizationId: org.id }, data: { role: "member" } });
+
+    expect((await signUp("invitee@example.com")).status).toBe(403);
+  });
+
   it("leaves sign-up open when unset", async () => {
     delete process.env.DISABLE_SIGNUP;
     await signUp("first@example.com");

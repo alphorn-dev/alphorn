@@ -67,8 +67,7 @@ function agentHook(body: Body, named?: Agent): AutoResult {
     (event === "StopFailure" && error ? lines(error, str(body, "error_details")) : "") ||
     excerpt(str(body, "last_assistant_message") || str(body, "prompt_response")) ||
     (event === "PermissionRequest" && tool ? `Permission for ${tool}` : "") ||
-    // Never empty: an empty message is replaced by a dump of the payload, which holds the
-    // prompt, tool input and output and the transcript path.
+    // Name the event at least; never the prompt, tool input or output, or the transcript path.
     (tool ? `${event}: ${tool}` : event);
 
   return {

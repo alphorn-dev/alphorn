@@ -33,6 +33,9 @@ interface ExtractResult {
 const TITLE_MAX = 200;
 const MESSAGE_MAX = 4000;
 const JSON_FALLBACK_INDENT = 2;
+// Channels reject an empty text and print the title next to the message, so repeating the title
+// here would show it twice.
+const NO_DETAILS = "No further details.";
 
 function buildContext(
   body: Record<string, unknown>,
@@ -99,11 +102,10 @@ function stringifyBody(body: Record<string, unknown>): string {
   }
 }
 
-function finalize(result: ExtractResult, body: Record<string, unknown>): ExtractResult {
-  const message = result.message || stringifyBody(body);
+function finalize(result: ExtractResult): ExtractResult {
   return {
     title: result.title ? truncate(result.title, TITLE_MAX) : null,
-    message: truncate(message, MESSAGE_MAX),
+    message: truncate(result.message, MESSAGE_MAX),
     priority: result.priority,
     tags: normalizeTags(result.tags),
   };
@@ -114,7 +116,8 @@ export function extractFromPayload(input: ExtractInput): ExtractResult {
 
   if (mode === "auto") {
     const auto = extractAuto(body, headers, input.source);
-    if (auto) return finalize(auto, body);
+    // Never the payload: a formatter leaves out personal data on purpose.
+    if (auto) return finalize({ ...auto, message: auto.message.trim() ? auto.message : NO_DETAILS });
   }
 
   const templates = mode === "template" ? input.templates : NO_TEMPLATES;
@@ -136,13 +139,13 @@ export function extractFromPayload(input: ExtractInput): ExtractResult {
   const heuristic = needsHeuristic ? extractHeuristic(body) : null;
 
   const title = templatedTitle || fallback?.title || heuristic?.title || null;
-  const message = templatedMessage || fallback?.message || heuristic?.message || "";
+  const message = templatedMessage || fallback?.message || heuristic?.message || stringifyBody(body);
   const tags = templatedTags ? parseTags(templatedTags) : (heuristic?.tags ?? []);
   const priority = templatedPriority
     ? parsePriority(templatedPriority)
     : (heuristic?.priority ?? null);
 
-  return finalize({ title, message, priority, tags }, body);
+  return finalize({ title, message, priority, tags });
 }
 
 /** Extracts notification fields from a non-JSON (e.g. text/plain) webhook body via X-Title/X-Priority/X-Tags headers. */

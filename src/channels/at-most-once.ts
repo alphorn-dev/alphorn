@@ -15,6 +15,8 @@ export async function postAtMostOnce(url: string, init: RequestInit, label: stri
   try {
     res = await fetchWithTimeout(url, { ...init, method: "POST" });
   } catch (err) {
+    // A redirect that would lose the body: the message is written by us and safe to show.
+    if (err instanceof PermanentChannelError) throw err;
     // The name only: undici puts an invalid header value (the token) into the message.
     const reason = err instanceof Error ? err.name : "unknown error";
     throw new PermanentChannelError(`${label} request failed (${reason}). ${NOT_RETRIED}`);

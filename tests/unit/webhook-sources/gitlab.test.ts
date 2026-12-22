@@ -230,6 +230,34 @@ describe("gitlabSource", () => {
     });
   });
 
+  it("formats a failed job, with priority 4 unless it is allowed to fail", () => {
+    const body = {
+      object_kind: "build",
+      ref: "main",
+      build_id: 1977,
+      build_name: "test",
+      build_stage: "verify",
+      build_status: "failed",
+      build_failure_reason: "script_failure",
+      build_allow_failure: false,
+      user: alice,
+      project,
+    };
+    expect(gitlabSource.extract(body, headers("Job Hook"))).toEqual({
+      title: "[example/api] Job test failed on main",
+      message: "Stage: verify\nReason: script_failure\nhttps://gitlab.example.com/example/api/-/jobs/1977",
+      priority: 4,
+      tags: ["gitlab", "job", "api", "failed"],
+    });
+    expect(gitlabSource.extract({ ...body, build_allow_failure: true }, headers("Job Hook"))).toMatchObject({
+      message: expect.stringContaining("script_failure (allowed to fail)"),
+      priority: null,
+    });
+    expect(
+      gitlabSource.extract({ ...body, build_status: "created", build_failure_reason: "unknown_failure" }, headers("Job Hook"))
+    ).toMatchObject({ message: expect.not.stringContaining("Reason"), priority: null });
+  });
+
   it("uses a generic title for unknown event types", () => {
     const body = { user: alice, project, object_attributes: { action: "create" } };
     expect(gitlabSource.extract(body, headers("Wiki Page Hook"))).toEqual({

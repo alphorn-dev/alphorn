@@ -8,6 +8,11 @@ export function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+/** Escapes multi-line text for HTML, where a plain newline would be shown as a space. */
+export function escapeHtmlLines(text: string): string {
+  return escapeHtml(text).replace(/\r\n?|\n/g, "<br>");
+}
+
 /** Basic auth header value for `user:pass` credentials. */
 export function basicAuthHeader(user: string, pass: string): string {
   return `Basic ${btoa(`${user}:${pass}`)}`;

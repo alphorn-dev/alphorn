@@ -240,20 +240,17 @@ export async function ingestWebhook({
   type Extracted = { title: string | null; message: string; priority: number | null; tags: string[] };
   // Extraction and filters for every item run before anything is stored, so only the
   // database can still fail between two items of a batch.
-  const prepare = (extracted: Extracted, payload: Record<string, unknown> | null, payloadJson?: string) => ({
-    ...extracted,
-    payload,
-    payloadJson,
-    channelIds: webhook.channels
-      .filter(
-        (wc) =>
-          wc.enabled &&
-          wc.channel.enabled &&
-          evaluateFilter({ ...extracted, payload }, wc.filter as FilterDefinition | null)
-      )
-      .map((wc) => wc.channelId),
-  });
-  const store = async (item: ReturnType<typeof prepare>): Promise<string> => {
+  const prepare = async (extracted: Extracted, payload: Record<string, unknown> | null, payloadJson?: string) => {
+    const channelIds: string[] = [];
+    for (const wc of webhook.channels) {
+      if (!wc.enabled || !wc.channel.enabled) continue;
+      // One filter can take over 100 ms of CPU (see filter/regex.ts): let other requests in between.
+      if (wc.filter) await new Promise((resolve) => setImmediate(resolve));
+      if (evaluateFilter({ ...extracted, payload }, wc.filter as FilterDefinition | null)) channelIds.push(wc.channelId);
+    }
+    return { ...extracted, payload, payloadJson, channelIds };
+  };
+  const store = async (item: Awaited<ReturnType<typeof prepare>>): Promise<string> => {
     const { messageId } = await persistMessageAndEnqueueDeliveries({
       webhookId: webhook.id,
       ...item,
@@ -268,11 +265,12 @@ export async function ingestWebhook({
   };
 
   if (!bodies) {
-    const messageId = await store(prepare(extractFromText(rawBody.toWellFormed(), req.headers), null));
+    const messageId = await store(await prepare(extractFromText(rawBody.toWellFormed(), req.headers), null));
     return NextResponse.json({ messageId }, { status: 201 });
   }
 
-  const items = bodies.map((body, i) => {
+  const items: Awaited<ReturnType<typeof prepare>>[] = [];
+  for (const [i, body] of bodies.entries()) {
     const extracted = extractFromPayload({
       body,
       headers,
@@ -294,8 +292,8 @@ export async function ingestWebhook({
       batch || changed[i] || SUSPECT_NUMBER.test(rawBody) || SUSPECT_ESCAPE.test(rawBody)
         ? JSON.stringify(body)
         : rawBody;
-    return prepare(extracted, body, payloadJson);
-  });
+    items.push(await prepare(extracted, body, payloadJson));
+  }
 
   // ponytail: items are stored one after another, not in one transaction. A database error
   // mid-batch answers 500 with the earlier items stored, so a sender's retry repeats them.

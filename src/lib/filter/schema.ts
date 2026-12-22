@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { compileFilterRegex } from "./regex";
+import { filterRegexSize, MAX_FILTER_REGEX_SIZE, MAX_REGEX_SIZE } from "./regex";
 
 // The receiver stores priorities clamped to 1-5 and at most 20 tags of 50 characters.
 const Priority = z.number().int().min(1).max(5);
@@ -38,29 +38,48 @@ const PayloadCondition = z.object({
   value: z.string().max(1000),
 });
 
-export const FilterCondition = z
-  .discriminatedUnion("field", [
-    PriorityCondition,
-    TagsCondition,
-    TitleCondition,
-    MessageCondition,
-    PayloadCondition,
-  ])
-  // Reject at save time: an uncompilable pattern would otherwise silently
-  // never match and drop every message for the channel.
-  .refine((c) => c.operator !== "regex" || compileFilterRegex(c.value as string) !== null, {
-    message: "Invalid regex (lookarounds and backreferences are not supported)",
-    path: ["value"],
-  });
+export const FilterCondition = z.discriminatedUnion("field", [
+  PriorityCondition,
+  TagsCondition,
+  TitleCondition,
+  MessageCondition,
+  PayloadCondition,
+]);
 
 export const FilterGroup = z.object({
   // Bounded: every incoming message is evaluated against every filter.
   conditions: z.array(FilterCondition).min(1).max(20),
 });
 
-export const FilterDefinition = z.object({
-  groups: z.array(FilterGroup).min(1).max(20),
-});
+export const FilterDefinition = z
+  .object({
+    groups: z.array(FilterGroup).min(1).max(20),
+  })
+  // Reject at save time: an uncompilable pattern would otherwise silently
+  // never match and drop every message for the channel. Checked for the whole
+  // filter, stopping at the first problem, to bound the time spent compiling.
+  .superRefine((filter, ctx) => {
+    let total = 0;
+    for (const [g, group] of filter.groups.entries()) {
+      for (const [c, condition] of group.conditions.entries()) {
+        if (condition.operator !== "regex") continue;
+        const size = filterRegexSize(condition.value);
+        total += size ?? 0;
+        let message: string;
+        if (size === null) {
+          message = "Invalid regex (lookarounds and backreferences are not supported)";
+        } else if (size > MAX_REGEX_SIZE) {
+          message = "Regex is too complex (use smaller {n,m} repeat counts or fewer alternatives)";
+        } else if (total > MAX_FILTER_REGEX_SIZE) {
+          message = "The regexes in this filter are too complex together (simplify or remove some)";
+        } else {
+          continue;
+        }
+        ctx.addIssue({ code: "custom", message, path: ["groups", g, "conditions", c, "value"] });
+        return;
+      }
+    }
+  });
 
 export type FilterCondition = z.infer<typeof FilterCondition>;
 export type FilterGroup = z.infer<typeof FilterGroup>;
