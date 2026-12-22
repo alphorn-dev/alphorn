@@ -1,9 +1,7 @@
 "use server";
 
-import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
-import { requireSession } from "@/lib/auth/server";
+import { openJoinedProject, requireSession } from "@/lib/auth/server";
 import { randomBytes } from "crypto";
 import { requestContext, security } from "@/lib/security";
 import { recordAudit } from "@/lib/audit";
@@ -14,7 +12,7 @@ async function reportInvalid(userId: string, reason: string): Promise<void> {
   void security.tokenInvalid({ userId, reason: `invite_link:${reason}`, ...(await requestContext()) });
 }
 
-export async function acceptInviteLink(token: string): Promise<ActionResult> {
+export async function acceptInviteLink(token: string): Promise<ActionResult<{ needs2FA: boolean }>> {
   return runAction(async () => {
     const session = await requireSession();
 
@@ -89,9 +87,6 @@ export async function acceptInviteLink(token: string): Promise<ActionResult> {
       });
     }
 
-    await auth.api.setActiveOrganization({
-      headers: await headers(),
-      body: { organizationId: inviteLink.organizationId },
-    });
+    return { needs2FA: !(await openJoinedProject(inviteLink.organizationId)) };
   });
 }

@@ -40,11 +40,17 @@ function supabase(body: Body): AutoResult {
   const id = typeof rawId === "string" || typeof rawId === "number" ? String(rawId) : "";
   const changed = type === "UPDATE" ? changedColumns(body) : [];
 
+  const columns = Object.keys(asRow(body.record ?? body.old_record));
+
   return {
     title: table ? `${type} on ${schema ? `${schema}.` : ""}${table}` : `Supabase ${type || "database"} event`,
     message: lines(
       id ? `id: ${id}` : "",
-      changed.length > 0 ? `Changed: ${changed.slice(0, MAX_LIST_ITEMS).join(", ")}` : ""
+      changed.length > 0 ? `Changed: ${changed.slice(0, MAX_LIST_ITEMS).join(", ")}` : "",
+      // Names only, never values.
+      !id && changed.length === 0 && columns.length > 0
+        ? `Columns: ${columns.slice(0, MAX_LIST_ITEMS).join(", ")}`
+        : ""
     ),
     priority: null,
     tags: tags("supabase", type.toLowerCase(), schema.toLowerCase(), table.toLowerCase()),

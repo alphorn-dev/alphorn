@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getMessageById } from "../actions";
+import { toList } from "../query";
 import { DeliveriesTable } from "./deliveries-table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -15,7 +16,7 @@ import { ArrowLeft } from "lucide-react";
 import { BreadcrumbLabel } from "@/components/breadcrumbs";
 import { CopyButton } from "@/components/copy-button";
 import { PriorityBadge } from "@/components/priority-badge";
-import { formatDateTime } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { getMemberRole } from "@/lib/auth/server";
 import { isWithinRetryWindow } from "@/worker/retry-window";
 
@@ -51,7 +52,7 @@ export default async function MessageDetailPage({
                 {message.webhook.name}
               </Link>
             )}{" "}
-            &middot; {formatDateTime(message.createdAt)}
+            &middot; <LocalTime date={message.createdAt} />
           </p>
         </div>
         <CopyButton
@@ -72,7 +73,7 @@ export default async function MessageDetailPage({
             <PriorityBadge priority={message.priority} />
           )}
           {message.tags.map((tag) => (
-            <Link key={tag} href={`/messages?tag=${encodeURIComponent(tag)}`} title={`Messages tagged ${tag}`}>
+            <Link key={tag} href={`/messages?tag=${encodeURIComponent(toList([tag])!)}`} title={`Messages tagged ${tag}`}>
               <Badge variant="outline" className="hover:bg-muted">
                 {tag}
               </Badge>
@@ -137,6 +138,7 @@ export default async function MessageDetailPage({
                 id: d.channel.id,
                 name: d.channel.name,
                 type: d.channel.type,
+                deletedAt: d.channel.deletedAt,
               },
             }))}
           />

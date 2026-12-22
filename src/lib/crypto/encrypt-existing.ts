@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { clearStoredProviderTokens } from "@/lib/auth/provider-tokens";
 import { encryptJson, isEncryptionEnabled } from "./secrets";
 
 const BATCH_SIZE = 500;
@@ -45,12 +46,15 @@ export async function encryptExistingSecrets(): Promise<void> {
 
 /**
  * Startup hook. An invalid key fails startup right away (isEncryptionEnabled
- * throws); the DB pass runs in the background so a slow or briefly
+ * throws); the DB passes run in the background so a slow or briefly
  * unreachable DB doesn't block boot.
  */
 export function startSecretEncryption(): void {
   isEncryptionEnabled();
   encryptExistingSecrets().catch((err) => {
     logger.error({ component: "encryption", err }, "Encrypting existing secrets failed");
+  });
+  clearStoredProviderTokens().catch((err) => {
+    logger.error({ component: "encryption", err }, "Clearing stored sign-in provider tokens failed");
   });
 }

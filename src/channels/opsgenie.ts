@@ -4,6 +4,7 @@ import { fetchWithTimeout } from "./fetch";
 import { subjectFallback } from "./subject";
 import { throwIfNotOk } from "./errors";
 import { truncate } from "./truncate";
+import { idempotencyKey } from "./utils";
 import { mapPriorityScale } from "@/lib/filter/schema";
 import { meta } from "./opsgenie.meta";
 
@@ -22,7 +23,7 @@ const configSchema = z.object({
 registerChannel({
   ...meta,
   configSchema,
-  async send(config, notification) {
+  async send(config, notification, context) {
     const { apiKey, region, priority } = config;
     const ogPriority = mapPriorityScale(notification.priority, OPSGENIE_PRIORITY_SCALE, priority);
 
@@ -38,6 +39,7 @@ registerChannel({
         Authorization: `GenieKey ${apiKey}`,
       },
       body: JSON.stringify({
+        alias: idempotencyKey(context),
         message: truncate(subjectFallback(notification.title, notification.message), OPSGENIE_MESSAGE_MAX),
         description: truncate(notification.message, OPSGENIE_DESCRIPTION_MAX),
         priority: ogPriority,

@@ -19,6 +19,7 @@ vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
 import { updateChannel } from "@/app/(dashboard)/channels/actions";
 import { updateWebhook } from "@/app/(dashboard)/webhooks/actions";
+import { getOrgLimits } from "@/lib/billing/subscription";
 import { withinChannelLimit } from "@/lib/webhook-limit";
 import { UserError } from "@/lib/action-result";
 
@@ -79,6 +80,36 @@ describe("re-enabling respects plan limits", () => {
     expect(
       await updateWebhook(disabled.id, { name: "w", enabled: true, requireAuth: true, extractMode: "auto", channelIds: [] }),
     ).toEqual({ ok: false, error: expect.stringMatching(/Webhook limit reached/) });
+  });
+});
+
+describe("parallel re-enabling respects plan limits", () => {
+  it("enables only as many channels as the plan has room for", async () => {
+    for (let i = 0; i < 2; i++) await createChannel(true);
+    const disabled = await Promise.all(Array.from({ length: 4 }, () => createChannel(false)));
+    await getOrgLimits(auth.orgId); // the subscription row exists before the race
+
+    const results = await Promise.all(
+      disabled.map((c) => updateChannel(c.id, { name: "c", config: {}, enabled: true })),
+    );
+
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(await prisma.channel.count({ where: { organizationId: auth.orgId, enabled: true } })).toBe(3);
+  });
+
+  it("enables only as many webhooks as the plan has room for", async () => {
+    for (let i = 0; i < 2; i++) await createWebhook(true);
+    const disabled = await Promise.all(Array.from({ length: 4 }, () => createWebhook(false)));
+    await getOrgLimits(auth.orgId);
+
+    const results = await Promise.all(
+      disabled.map((w) =>
+        updateWebhook(w.id, { name: "w", enabled: true, requireAuth: true, extractMode: "auto", channelIds: [] }),
+      ),
+    );
+
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(await prisma.webhook.count({ where: { organizationId: auth.orgId, enabled: true } })).toBe(3);
   });
 });
 

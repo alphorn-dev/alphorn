@@ -7,7 +7,7 @@ import { ChannelIcon } from "@/components/channel-icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SquarePen } from "lucide-react";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { getChannelMeta } from "@/channels/meta";
 
 export interface ChannelRow {
@@ -87,7 +87,7 @@ export function ChannelsTable({
       header: "Created",
       size: 130,
       enableSorting: true,
-      cell: ({ getValue }) => formatDate(getValue()),
+      cell: ({ getValue }) => <LocalTime date={getValue()} dateOnly />,
     }),
     ...(isAdminOrOwner
       ? [

@@ -60,6 +60,10 @@ export function WebhookChannels({ webhookId, channels: initialChannels, isAdminO
       setAllChannels(chs.map((c) => ({ id: c.id, name: c.name, type: c.type })));
       setAvailableTags(tags);
       setLoadingOptions(false);
+    }).catch((err) => {
+      showError(err, "Failed to load channels");
+      setLoadingOptions(false);
+      setEditing(false);
     });
   }
 

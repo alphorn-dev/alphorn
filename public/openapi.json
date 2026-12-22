@@ -27,7 +27,7 @@
         "operationId": "sendNotification",
         "tags": ["Notifications"],
         "summary": "Send a notification",
-        "description": "Accepts a notification and queues it for delivery to every enabled channel of the webhook whose filter matches. The response returns as soon as the notification is stored; it does not wait for delivery.\n\nThe body can be a JSON object (any fields; `title`, `message`, `priority`, and `tags` are recognized, others are guessed from common field names or mapped with webhook templates), a Slack-compatible payload, or plain text. A body starting with `{`, or an array of up to 20 objects starting with `[`, is parsed as JSON even without a JSON `Content-Type`.\n\nA JSON array of objects is a batch: each item becomes a notification of its own (at most 20 items per request, each counting against the message quota), and the response lists their ids as `messageIds`. If one item is invalid, the whole request is rejected and nothing is stored.\n\nChecks run in this order and the first failure decides the response: 404, 401, 403, 508, 429, 413, 400.",
+        "description": "Accepts a notification and queues it for delivery to every enabled channel of the webhook whose filter matches. The response returns as soon as the notification is stored; it does not wait for delivery.\n\nThe body can be a JSON object (any fields; `title`, `message`, `priority`, and `tags` are recognized, others are guessed from common field names or mapped with webhook templates), a Slack-compatible payload, a form with such JSON in its `payload` field, or plain text. A body starting with `{`, or an array of up to 20 objects starting with `[`, is parsed as JSON even without a JSON `Content-Type`.\n\nA JSON array of objects is a batch: each item becomes a notification of its own (at most 20 items per request, each counting against the message quota), and the response lists their ids as `messageIds`. If one item is invalid, the whole request is rejected and nothing is stored.\n\nChecks run in this order and the first failure decides the response: 404, 401, 403, 508, 429 (message quota used up), 413, 400 (not valid JSON, or not an object or an array of up to 20 objects), 429 (batch larger than the remaining quota), 400 (nested too deeply, or a number out of range).",
         "security": [{ "bearerAuth": [] }, {}],
         "parameters": [
           {
@@ -41,7 +41,7 @@
             "name": "X-Title",
             "in": "header",
             "required": false,
-            "description": "Plain-text bodies only: notification title.",
+            "description": "Plain-text bodies only: notification title. UTF-8.",
             "schema": { "type": "string" }
           },
           {
@@ -55,12 +55,12 @@
             "name": "X-Tags",
             "in": "header",
             "required": false,
-            "description": "Plain-text bodies only: comma-separated tags. At most 20 tags are kept, each truncated to 50 characters.",
+            "description": "Plain-text bodies only: comma-separated tags, UTF-8. At most 20 tags are kept, each truncated to 50 characters.",
             "schema": { "type": "string", "examples": ["deploy,production"] }
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -82,8 +82,14 @@
               }
             },
             "text/plain": {
-              "schema": { "type": "string", "description": "The notification message. Use the X-Title, X-Priority, and X-Tags headers for the other fields." },
+              "schema": { "type": "string", "description": "The notification message. Use the X-Title, X-Priority, and X-Tags headers for the other fields. An empty body is accepted, for example as a heartbeat ping: a short standard text is stored as the message." },
               "example": "Backup finished in 42s"
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": { "payload": { "type": "string", "description": "A JSON object as text, handled like a JSON body. This is how GitHub webhooks with the form content type and older Slack integrations send it. If it is not a JSON object, the whole form body is stored as plain text." } }
+              }
             }
           }
         },
@@ -138,7 +144,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Event stream. With the channel's JSON output format, each `data:` line is a JSON StreamEvent (`x-event-data`); with the text format, a single line of fields separated by ` | `.",
+            "description": "Event stream. With the channel's JSON output format, each `data:` line is a JSON StreamEvent (`x-event-data`); with the text format, the fields separated by ` | `. A message with line breaks arrives as several `data:` lines of one event, which SSE clients join with line breaks.",
             "content": {
               "text/event-stream": {
                 "schema": { "type": "string" },
@@ -151,7 +157,7 @@
                   "timestamp": { "type": "string", "format": "date-time", "description": "Time the event was streamed." },
                   "priority": { "type": "number", "description": "Present when switched on in the channel and the notification has one." },
                   "tags": { "type": "array", "items": { "type": "string" }, "description": "Present when switched on in the channel and the notification has tags." },
-                  "payload": { "type": "object", "additionalProperties": true, "description": "Present when switched on. The JSON request body, or {} for plain-text notifications." }
+                  "payload": { "type": "object", "additionalProperties": true, "description": "Present when switched on in the channel and the notification was sent as JSON: the request body, or the item of a batch. Absent for plain-text notifications." }
                 }
               }
               }

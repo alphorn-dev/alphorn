@@ -4,26 +4,46 @@ import { filterRegexSize, MAX_FILTER_REGEX_SIZE, MAX_REGEX_SIZE } from "./regex"
 // The receiver stores priorities clamped to 1-5 and at most 20 tags of 50 characters.
 const Priority = z.number().int().min(1).max(5);
 
-const PriorityCondition = z.object({
-  field: z.literal("priority"),
-  operator: z.enum(["equals", "not_equals", "greater_than", "less_than", "between"]),
-  value: z.union([Priority, z.array(Priority).length(2)]),
-});
+// Save-time only, like all rules here: stored filters are evaluated as they are.
+const PriorityCondition = z
+  .object({
+    field: z.literal("priority"),
+    operator: z.enum(["equals", "not_equals", "greater_than", "less_than", "between"]),
+    value: z.union([Priority, z.array(Priority).length(2)]),
+  })
+  .superRefine(({ operator, value }, ctx) => {
+    let message: string | null = null;
+    if (Array.isArray(value) !== (operator === "between")) {
+      message = operator === "between" ? "Between requires two priorities" : "This operator requires a single priority";
+    } else if (Array.isArray(value) ? value[0] > value[1] : false) {
+      message = "The first priority must not be higher than the second";
+    } else if (operator === "greater_than" && value === 5) {
+      message = "No priority is greater than 5 (Urgent)";
+    } else if (operator === "less_than" && value === 1) {
+      message = "No priority is less than 1 (Min)";
+    }
+    if (message) ctx.addIssue({ code: "custom", message, path: ["value"] });
+  });
 
 const TagsCondition = z.object({
   field: z.literal("tags"),
   operator: z.enum(["has_any_of", "has_all_of", "has_none_of"]),
   value: z
-    .array(z.string().max(50, "Tags are at most 50 characters"))
+    .array(z.string().trim().min(1, "Tags must not be empty").max(50, "Tags are at most 50 characters"))
     .min(1, "Tags condition requires at least one tag")
     .max(20, "At most 20 tags"),
 });
 
-const TitleCondition = z.object({
-  field: z.literal("title"),
-  operator: z.enum(["equals", "not_equals", "contains", "not_contains", "starts_with", "regex"]),
-  value: z.string().max(1000),
-});
+const TitleCondition = z
+  .object({
+    field: z.literal("title"),
+    operator: z.enum(["equals", "not_equals", "contains", "not_contains", "starts_with", "regex"]),
+    value: z.string().max(1000),
+  })
+  .refine(({ operator, value }) => value.length <= 200 || !["equals", "contains", "starts_with"].includes(operator), {
+    message: "Titles are at most 200 characters, a longer text never matches",
+    path: ["value"],
+  });
 
 const MessageCondition = z.object({
   field: z.literal("message"),

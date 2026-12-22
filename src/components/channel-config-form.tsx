@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import type { ConfigField } from "@/channels/types";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,11 +29,16 @@ function KeyValuePairEditor({
   onChange,
   helpText,
 }: KeyValuePairEditorProps) {
-  const entries = Object.entries(value);
+  // Rows, not the object: while a name is typed it can equal another one for a moment.
+  const [entries, setEntries] = useState(() => Object.entries(value));
+
+  function update(next: [string, string][]) {
+    setEntries(next);
+    onChange(Object.fromEntries(next.filter(([k, v]) => k || v)));
+  }
 
   function addRow() {
-    const newEntries = [...entries, ["", ""]];
-    onChange(Object.fromEntries(newEntries));
+    update([...entries, ["", ""]]);
   }
 
   function updateEntry(
@@ -40,15 +46,16 @@ function KeyValuePairEditor({
     field: "key" | "value",
     newVal: string
   ) {
-    const newEntries = entries.map(([k, v], i) => {
-      if (i !== index) return [k, v];
-      return field === "key" ? [newVal, v] : [k, newVal];
-    });
-    onChange(Object.fromEntries(newEntries));
+    update(
+      entries.map(([k, v], i) => {
+        if (i !== index) return [k, v];
+        return field === "key" ? [newVal, v] : [k, newVal];
+      }),
+    );
   }
 
   function removeRow(index: number) {
-    onChange(Object.fromEntries(entries.filter((_, i) => i !== index)));
+    update(entries.filter((_, i) => i !== index));
   }
 
   return (
@@ -225,11 +232,11 @@ export function ChannelConfigForm({
             <div className="flex items-center gap-3">
               <Switch
                 id={`field-${field.key}`}
-                checked={(values[field.key] as boolean) ?? true}
+                checked={(values[field.key] ?? field.default ?? true) as boolean}
                 onCheckedChange={(val) => setValue(field.key, val)}
               />
               <span className="text-sm text-muted-foreground">
-                {(values[field.key] as boolean) ?? true ? "Included" : "Excluded"}
+                {(values[field.key] ?? field.default ?? true) ? "On" : "Off"}
               </span>
             </div>
           )}

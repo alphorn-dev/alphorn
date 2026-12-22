@@ -64,6 +64,7 @@ beforeEach(() => {
   // Any lookup would match one of the caller's own webhooks.
   mocks.webhook.findFirst.mockResolvedValue({ id: "wh_own", enabled: true });
   mocks.webhookChannel.findMany.mockResolvedValue([]);
+  mocks.$transaction.mockImplementation(async (run) => (typeof run === "function" ? run(mocks) : undefined));
 });
 
 describe("webhook actions reject non-string ids", () => {
@@ -113,15 +114,12 @@ describe("extractSource", () => {
   });
 
   it("stores it on create in auto mode only", async () => {
-    const inTransaction = async (run: unknown) => (run as (tx: typeof mocks) => unknown)(mocks);
     const created = () => (mocks.webhook.create.mock.calls.at(-1)![0] as { data: { extractSource: unknown } }).data.extractSource;
 
-    mocks.$transaction.mockImplementationOnce(inTransaction);
     mocks.webhook.create.mockResolvedValueOnce({ id: "wh_new", publicId: "pub" });
     expect((await createWebhook({ name: "w", channelIds: [], extractSource: "helius" })).ok).toBe(true);
     expect(created()).toBe("helius");
 
-    mocks.$transaction.mockImplementationOnce(inTransaction);
     mocks.webhook.create.mockResolvedValueOnce({ id: "wh_new", publicId: "pub" });
     await createWebhook({ name: "w", channelIds: [], extractMode: "none", extractSource: "helius" });
     expect(created()).toBeNull();

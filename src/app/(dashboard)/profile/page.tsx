@@ -4,7 +4,6 @@ import {
   currentUserHasPassword,
 } from "@/lib/auth/server";
 import { prisma } from "@/lib/db";
-import { formatDate } from "@/lib/format-date";
 import { ProfileTabs } from "./profile-tabs";
 import { getOrgs2FARequirements } from "../settings/actions";
 import { isMailerConfigured } from "@/lib/email/mailer";
@@ -29,6 +28,7 @@ export default async function ProfilePage() {
         Manage your account settings.
       </p>
       <ProfileTabs
+        user={{ name: session.user.name, email: session.user.email }}
         orgsRequiring2FACount={orgsRequiring2FA.length}
         mailerConfigured={isMailerConfigured()}
         userHasPassword={userHasPassword}
@@ -36,7 +36,7 @@ export default async function ProfilePage() {
         passkeys={passkeys.map((p) => ({
           id: p.id,
           label: p.name || getAuthenticatorName(p.aaguid) || "Passkey",
-          added: p.createdAt ? formatDate(p.createdAt) : null,
+          added: p.createdAt,
         }))}
       />
     </div>

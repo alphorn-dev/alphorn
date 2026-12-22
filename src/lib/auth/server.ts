@@ -2,6 +2,7 @@ import { cache } from "react";
 import * as Sentry from "@sentry/nextjs";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { APIError } from "better-auth/api";
 import { auth } from ".";
 import { isInstanceAdmin } from "./instance-admin";
 import { sessionSatisfies2FA } from "./two-factor-policy";
@@ -73,6 +74,20 @@ async function resolveActiveOrgId(
     });
   }
   return selectedOrgId;
+}
+
+/**
+ * Opens a project the user has just joined. False when it requires a second factor this session
+ * has not proven (assertOrg2FA in ./index.ts refuses): they are a member all the same.
+ */
+export async function openJoinedProject(organizationId: string): Promise<boolean> {
+  try {
+    await auth.api.setActiveOrganization({ headers: await headers(), body: { organizationId } });
+    return true;
+  } catch (err) {
+    if (err instanceof APIError && err.statusCode === 403) return false;
+    throw err;
+  }
 }
 
 /** The Better Auth session as stored, pending or not. Prefer getSession(). */

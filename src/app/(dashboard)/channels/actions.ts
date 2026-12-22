@@ -3,9 +3,11 @@
 import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
 import { recordAudit } from "@/lib/audit";
-import { getOrgLimits } from "@/lib/billing/subscription";
 import { withinChannelLimit } from "@/lib/webhook-limit";
+import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
 import { getChannel } from "@/channels";
+import { fetchWithTimeout } from "@/channels/fetch";
+import { internalServiceFetchOptions } from "@/lib/http/egress";
 import { generateChannelId, generatePublicId } from "@/lib/api-key";
 import { revalidatePath } from "next/cache";
 import { idSchema, resourceNameSchema } from "@/lib/schemas";
@@ -157,6 +159,19 @@ export async function createChannel(data: {
   });
 }
 
+// Without its channel the project would silently stop getting failure notifications.
+async function assertNotFailureChannel(id: string, orgId: string) {
+  const settings = await prisma.organizationSettings.findUnique({
+    where: { organizationId: orgId },
+    select: { failureNotificationChannelId: true },
+  });
+  if (settings?.failureNotificationChannelId === id) {
+    throw new UserError(
+      "This channel receives the project's failure notifications. Choose another channel or None for them in the project settings first.",
+    );
+  }
+}
+
 const updateChannelSchema = z.object({
   name: resourceNameSchema,
   config: channelConfigSchema,
@@ -181,34 +196,24 @@ export async function updateChannel(
     });
     if (!existing) throw new UserError("Channel not found");
 
-    // Re-enabling must respect the plan limit enforcePlanLimits applies on
-    // downgrade (counted over enabled rows, unlike creation).
-    if (input.enabled && !existing.enabled) {
-      const limits = await getOrgLimits(orgId);
-      if (limits?.channels !== null && limits?.channels !== undefined) {
-        const enabledCount = await prisma.channel.count({
-          where: { organizationId: orgId, enabled: true, deletedAt: null },
-        });
-        if (enabledCount >= limits.channels) {
-          throw new UserError(
-            `Channel limit reached (${limits.channels} enabled). Upgrade your plan or disable another channel.`,
-          );
-        }
-      }
-    }
+    if (!input.enabled && existing.enabled) await assertNotFailureChannel(existing.id, orgId);
 
     const handler = getChannel(existing.type);
     if (!handler) throw new Error(`Unknown channel type: ${existing.type}`);
     const config = handler.configSchema.parse(input.config);
 
-    await prisma.channel.update({
-      where: { id: existing.id },
-      data: {
-        name: input.name,
-        config: encryptJson(config) as Prisma.InputJsonValue,
-        enabled: input.enabled,
-      },
-    });
+    const save = (tx: Prisma.TransactionClient) =>
+      tx.channel.update({
+        where: { id: existing.id },
+        data: {
+          name: input.name,
+          config: encryptJson(config) as Prisma.InputJsonValue,
+          enabled: input.enabled,
+        },
+      });
+    // Re-enabling must respect the plan limit.
+    if (input.enabled && !existing.enabled) await withinChannelLimit(orgId, save, existing.id);
+    else await save(prisma);
 
     // Field names only, never values: the config holds credentials.
     const changed = [
@@ -239,6 +244,7 @@ export async function deleteChannel(id: string): Promise<ActionResult> {
       select: { id: true, name: true },
     });
     if (!existing) throw new UserError("Channel not found");
+    await assertNotFailureChannel(existing.id, orgId);
 
     // Soft delete: a hard delete cascades through Delivery and wipes history
     // (same reasoning as the Webhook soft delete). Drop the webhook links so the
@@ -264,10 +270,19 @@ export async function deleteChannel(id: string): Promise<ActionResult> {
   });
 }
 
+// Per project. A test sends to any target the caller enters, also without saving a channel.
+const CHANNEL_TESTS_PER_MINUTE = 20;
+
 // The provider's own error (bad token, unknown chat, 4xx body) is what the
 // user needs to fix the config, so it is returned instead of masked. Cut to
 // the 200 characters showError() still displays. Our own bugs stay thrown.
-async function runChannelTest(test: () => Promise<void>) {
+async function runChannelTest(orgId: string, test: () => Promise<void>) {
+  try {
+    await enforceRateLimit(`app:channelTest:${orgId}`, CHANNEL_TESTS_PER_MINUTE, 60_000);
+  } catch (err) {
+    if (err instanceof RateLimitError) throw new UserError("Too many channel tests, try again in a minute");
+    throw err;
+  }
   try {
     await test();
   } catch (err) {
@@ -288,7 +303,7 @@ export async function testChannelConfig(data: {
   config: Record<string, unknown>;
 }): Promise<ActionResult> {
   return runAction(async () => {
-    await requireAdminOrOwner();
+    const { orgId } = await requireAdminOrOwner();
     const input = testChannelConfigSchema.parse(data);
 
     const handler = getChannel(input.type);
@@ -297,7 +312,7 @@ export async function testChannelConfig(data: {
     if (!test) throw new UserError("This channel does not support testing");
 
     const parsed = handler.configSchema.parse(input.config);
-    await runChannelTest(() => test(parsed));
+    await runChannelTest(orgId, () => test(parsed));
   });
 }
 
@@ -317,23 +332,46 @@ export async function testChannel(id: string): Promise<ActionResult> {
     if (!test) throw new UserError("This channel does not support testing");
 
     const config = handler.configSchema.parse(decryptJson(channel.config));
-    await runChannelTest(() => test(config));
+    await runChannelTest(orgId, () => test(config));
   });
 }
 
-export async function getSseConnectionCount(channelId: string): Promise<number> {
+/**
+ * Open streams of an SSE channel, null when this process cannot know. With SSE_MODE=standalone the
+ * SSE server holds them all. Otherwise they are in the memory of the process that serves them:
+ * `thisInstanceOnly`, another instance may have more.
+ */
+export async function getSseConnectionCount(
+  channelId: string,
+): Promise<{ count: number; thisInstanceOnly: boolean } | null> {
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;
-  if (!orgId) return 0;
+  if (!orgId) return null;
   channelId = idSchema.parse(channelId);
 
   const channel = await prisma.channel.findFirst({
     where: { id: channelId, organizationId: orgId, type: "sse", deletedAt: null },
   });
-  if (!channel) return 0;
+  if (!channel) return null;
+
+  if (process.env.SSE_MODE === "standalone") {
+    const { SSE_SERVER_URL, SSE_INTERNAL_SECRET } = process.env;
+    if (!SSE_SERVER_URL || !SSE_INTERNAL_SECRET) return null; // only the worker needs the URL
+    try {
+      const res = await fetchWithTimeout(
+        `${SSE_SERVER_URL}/connections/${encodeURIComponent(channel.publicId)}`,
+        { ...internalServiceFetchOptions(), headers: { Authorization: `Bearer ${SSE_INTERNAL_SECRET}` } },
+        3_000,
+      );
+      const body = z.object({ count: z.number() }).safeParse(await res.json());
+      return res.ok && body.success ? { count: body.data.count, thisInstanceOnly: false } : null;
+    } catch {
+      return null; // polled every few seconds: a down or older SSE server only hides the count
+    }
+  }
 
   const { getConnectionCount } = await import("@/lib/sse/connection-registry");
-  return getConnectionCount(channel.publicId);
+  return { count: getConnectionCount(channel.publicId), thisInstanceOnly: true };
 }
 
 /**

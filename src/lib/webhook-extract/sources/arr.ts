@@ -11,6 +11,7 @@ import {
   list,
   lines,
   tags,
+  MAX_LIST_ITEMS,
   type AutoSource,
   type Body,
   type AutoResult,
@@ -85,6 +86,32 @@ function releaseLines(body: Body): string {
   );
 }
 
+// Rename and delete events: the files concerned. Paths are relative to the library folder.
+function fileLines(type: string, body: Body): string {
+  if (type === "Rename") {
+    const files = ["renamedEpisodeFiles", "renamedMovieFiles"].flatMap((key) => list(body, key));
+    const shown = files
+      .slice(0, MAX_LIST_ITEMS)
+      .map((f) => str(f, "relativePath"))
+      .filter(Boolean)
+      .map((path) => `- ${path}`);
+    if (files.length > MAX_LIST_ITEMS) shown.push(`… and ${files.length - MAX_LIST_ITEMS} more`);
+    return lines(...shown);
+  }
+  if (type === "SeriesDelete" || type === "MovieDelete") {
+    const deleted = resolvePath(body, "deletedFiles");
+    return typeof deleted === "boolean" ? `Files on disk: ${deleted ? "deleted" : "kept"}` : "";
+  }
+  if (type === "EpisodeFileDelete" || type === "MovieFileDelete") {
+    const reason = str(body, "deleteReason");
+    return lines(
+      str(body, "episodeFile.relativePath") || str(body, "movieFile.relativePath"),
+      reason ? `Reason: ${reason}` : ""
+    );
+  }
+  return "";
+}
+
 function healthLevel(body: Body): string {
   const value = resolvePath(body, "level");
   const level = typeof value === "number" ? LEVELS[value] : str(body, "level").toLowerCase();
@@ -133,7 +160,7 @@ function servarr(body: Body, headers: Record<string, string>): AutoResult {
   const head = name ? `[${name}] ` : appPrefix;
   return {
     title: `${head}${verb}${what ? `: ${what}` : ""}`,
-    message: RELEASE_EVENTS.has(type) ? releaseLines(body) : "",
+    message: RELEASE_EVENTS.has(type) ? releaseLines(body) : fileLines(type, body),
     priority: null,
     tags: tags(appTag, event),
   };

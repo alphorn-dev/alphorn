@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useOptimistic, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { DeliveryBadges } from "@/components/delivery-badges";
@@ -38,7 +38,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { PRIORITY_OPTIONS } from "@/lib/filter/labels";
 import { PriorityBadge } from "@/components/priority-badge";
 import type { MessageFilters } from "./actions";
-import { PAGE_SIZES } from "./query";
+import { PAGE_SIZES, parseList, toList } from "./query";
 import { useLiveRefresh } from "@/hooks/use-live-refresh";
 
 interface Message {
@@ -52,7 +52,7 @@ interface Message {
   deliveries: {
     id: string;
     status: string;
-    channel: { id: string; name: string; type: string };
+    channel: { id: string; name: string; type: string; deletedAt: Date | null };
   }[];
 }
 
@@ -69,26 +69,28 @@ interface Webhook {
   name: string;
 }
 
-function parseMulti(value: string | undefined): string[] {
-  return value ? value.split(",") : [];
-}
-
-function toMulti(values: string[]): string | undefined {
-  return values.length > 0 ? values.join(",") : undefined;
-}
-
 function MultiFilter({
   label,
   options,
   selected,
+  unknownLabel,
   onChange,
 }: {
   label: string;
   options: { value: string; label: string }[];
   selected: string[];
+  /** For a selected value that is no option (e.g. since deleted); the value itself if left out. */
+  unknownLabel?: string;
   onChange: (values: string[]) => void;
 }) {
   const count = selected.length;
+  // Everything selected needs a checkbox, or it can't be cleared here.
+  const allOptions = [
+    ...selected
+      .filter((value) => !options.some((o) => o.value === value))
+      .map((value) => ({ value, label: unknownLabel ?? value })),
+    ...options,
+  ];
 
   function toggle(value: string) {
     if (selected.includes(value)) {
@@ -111,7 +113,7 @@ function MultiFilter({
               {count === 0
                 ? label
                 : count === 1
-                  ? options.find((o) => o.value === selected[0])?.label ?? selected[0]
+                  ? allOptions.find((o) => o.value === selected[0])?.label ?? selected[0]
                   : `${count} selected`}
             </span>
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -119,7 +121,7 @@ function MultiFilter({
         }
       />
       <PopoverContent align="start" className="w-48 p-1">
-        {options.map((opt) => (
+        {allOptions.map((opt) => (
           <label
             key={opt.value}
             className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent"
@@ -162,7 +164,7 @@ function DateFilter({
             className="h-8 w-40 justify-between gap-1 font-normal"
           >
             <span className={!value ? "text-muted-foreground" : ""}>
-              {value ? formatDateLabel(value) : label}
+              {value ? `${formatDateLabel(value)} UTC` : label}
             </span>
             <CalendarDays className="size-3.5 shrink-0 text-muted-foreground" />
           </Button>
@@ -235,17 +237,15 @@ export function MessagesTable({
   const router = useRouter();
   const pathname = usePathname();
   const [isPending, startTransition] = useTransition();
-  const [localQ, setLocalQ] = useState<{ key: string; value: string }>({
-    key: filters.q ?? "",
-    value: filters.q ?? "",
-  });
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout>>(null);
+  // The filters of the latest navigation, also while it is still loading: a second change must
+  // build on the first.
+  const [current, setCurrent] = useOptimistic(filters);
 
-  // Sync local search value when filters.q changes externally
-  const searchValue =
-    localQ.key === (filters.q ?? "") ? localQ.value : (filters.q ?? "");
-  const setSearchValue = (v: string) =>
-    setLocalQ({ key: filters.q ?? "", value: v });
+  // The search box runs ahead of the URL. `url` is the query it last sent or took over; any other
+  // one in the URL comes from outside (back button, a link) and replaces the text.
+  const urlQ = filters.q ?? "";
+  const [search, setSearch] = useState({ text: urlQ, url: urlQ });
+  if (!isPending && urlQ !== search.url) setSearch({ text: urlQ, url: urlQ });
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -253,25 +253,42 @@ export function MessagesTable({
     (updates: Partial<MessageFilters>) => {
       const params = new URLSearchParams();
 
-      const merged = { ...filters, ...updates };
+      const merged = { ...current, ...updates };
 
       if (!("page" in updates)) {
         delete merged.page;
       }
 
       for (const [key, value] of Object.entries(merged)) {
-        if (value && value !== "1") {
+        if (value && !(key === "page" && value === "1")) {
           params.set(key, value);
         }
       }
 
       const qs = params.toString();
       startTransition(() => {
+        setCurrent(merged);
         router.push(qs ? `${pathname}?${qs}` : pathname);
       });
     },
-    [filters, pathname, router],
+    [current, pathname, router, setCurrent],
   );
+
+  const searchFor = useCallback(
+    (text: string) => {
+      setSearch({ text, url: text });
+      navigate({ q: text || undefined });
+    },
+    [navigate],
+  );
+
+  // Search once typing pauses. Any filter change restarts the wait, so it never sends old filters.
+  const searchPending = search.text !== (current.q ?? "");
+  useEffect(() => {
+    if (!searchPending) return;
+    const timer = setTimeout(() => searchFor(search.text), 400);
+    return () => clearTimeout(timer);
+  }, [searchPending, search.text, searchFor]);
 
   // Keep the page live while deliveries on it are still in flight.
   const hasInFlight = messages.some((m) =>
@@ -280,33 +297,23 @@ export function MessagesTable({
   useLiveRefresh(hasInFlight);
 
   function clearAllFilters() {
+    setSearch({ text: "", url: "" });
     // Filters only: sorting and page size are view preferences.
     navigate({ q: undefined, tag: undefined, status: undefined, priority: undefined, webhook: undefined, channel: undefined, from: undefined, to: undefined });
   }
 
   function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter") {
-      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-      navigate({ q: e.currentTarget.value || undefined });
-    }
-  }
-
-  function handleSearchChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const value = e.target.value;
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = setTimeout(() => {
-      navigate({ q: value || undefined });
-    }, 400);
+    if (e.key === "Enter") searchFor(e.currentTarget.value);
   }
 
   const hasActiveFilters =
-    filters.q || filters.tag || filters.status || filters.priority || filters.webhook || filters.channel || filters.from || filters.to;
+    current.q || current.tag || current.status || current.priority || current.webhook || current.channel || current.from || current.to;
 
-  const selectedTags = parseMulti(filters.tag);
-  const selectedWebhooks = parseMulti(filters.webhook);
-  const selectedChannels = parseMulti(filters.channel);
-  const selectedStatuses = parseMulti(filters.status);
-  const selectedPriorities = parseMulti(filters.priority);
+  const selectedTags = parseList(current.tag);
+  const selectedWebhooks = parseList(current.webhook);
+  const selectedChannels = parseList(current.channel);
+  const selectedStatuses = parseList(current.status);
+  const selectedPriorities = parseList(current.priority);
 
   const columns = useMemo(() => [
     col.accessor("title", {
@@ -337,7 +344,7 @@ export function MessagesTable({
       cell: ({ getValue }) => (
         <div className="flex flex-wrap gap-1">
           {getValue().map((tag) => (
-            <button key={tag} type="button" onClick={() => navigate({ tag })} title={`Filter by ${tag}`}>
+            <button key={tag} type="button" onClick={() => navigate({ tag: toList([tag]) })} title={`Filter by ${tag}`}>
               <Badge variant="outline" className="cursor-pointer text-xs hover:bg-muted">
                 {tag}
               </Badge>
@@ -411,11 +418,9 @@ export function MessagesTable({
           <Input
             placeholder="Search titles and message text..."
             aria-label="Search titles and message text"
-            value={searchValue}
-            onChange={(e) => {
-              setSearchValue(e.target.value);
-              handleSearchChange(e);
-            }}
+            value={search.text}
+            maxLength={200}
+            onChange={(e) => setSearch({ ...search, text: e.target.value })}
             onKeyDown={handleSearchKeyDown}
             className="pl-8"
           />
@@ -428,36 +433,38 @@ export function MessagesTable({
         data={messages}
         getRowId={(m) => m.id}
         rowHref={(m) => `/messages/${m.id}`}
-        sorting={parseSort(filters.sort)}
+        sorting={parseSort(current.sort)}
         onSortingChange={(next) =>
           navigate({ sort: next[0] ? `${next[0].id}.${next[0].desc ? "desc" : "asc"}` : undefined })
         }
         toolbar={
           <>
-            {allTags.length > 0 && (
+            {(allTags.length > 0 || selectedTags.length > 0) && (
               <MultiFilter
                 label="All tags"
                 options={allTags.map((t) => ({ value: t, label: t }))}
                 selected={selectedTags}
-                onChange={(v) => navigate({ tag: toMulti(v) })}
+                onChange={(v) => navigate({ tag: toList(v) })}
               />
             )}
 
-            {webhooks.length > 0 && (
+            {(webhooks.length > 0 || selectedWebhooks.length > 0) && (
               <MultiFilter
                 label="All webhooks"
                 options={webhooks.map((w) => ({ value: w.id, label: w.name }))}
                 selected={selectedWebhooks}
-                onChange={(v) => navigate({ webhook: toMulti(v) })}
+                unknownLabel="Deleted webhook"
+                onChange={(v) => navigate({ webhook: toList(v) })}
               />
             )}
 
-            {channels.length > 0 && (
+            {(channels.length > 0 || selectedChannels.length > 0) && (
               <MultiFilter
                 label="All channels"
                 options={channels.map((c) => ({ value: c.id, label: c.name }))}
                 selected={selectedChannels}
-                onChange={(v) => navigate({ channel: toMulti(v) })}
+                unknownLabel="Deleted channel"
+                onChange={(v) => navigate({ channel: toList(v) })}
               />
             )}
 
@@ -468,7 +475,7 @@ export function MessagesTable({
                 label,
               }))}
               selected={selectedStatuses}
-              onChange={(v) => navigate({ status: toMulti(v) })}
+              onChange={(v) => navigate({ status: toList(v) })}
             />
 
             <MultiFilter
@@ -478,17 +485,17 @@ export function MessagesTable({
                 label,
               }))}
               selected={selectedPriorities}
-              onChange={(v) => navigate({ priority: toMulti(v) })}
+              onChange={(v) => navigate({ priority: toList(v) })}
             />
 
             <DateFilter
-              label="Start date"
-              value={filters.from}
+              label="Start date (UTC)"
+              value={current.from}
               onChange={(v) => navigate({ from: v })}
             />
             <DateFilter
-              label="End date"
-              value={filters.to}
+              label="End date (UTC)"
+              value={current.to}
               onChange={(v) => navigate({ to: v })}
             />
 

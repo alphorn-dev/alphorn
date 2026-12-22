@@ -55,7 +55,7 @@ interface ExampleSet {
   full: string;
 }
 
-function buildExamples(
+export function buildExamples(
   endpointUrl: string,
   apiKey: string,
   requireAuth: boolean,
@@ -68,7 +68,7 @@ function buildExamples(
       value: "curl",
       minimal: [
         `curl -X POST ${endpointUrl}`,
-        auth("curl-header") ? `  ${auth("curl-header")} \\` : null,
+        auth("curl-header") ? `  ${auth("curl-header")}` : null,
         `  -d "Hello from bash"`,
       ]
         .filter(Boolean)

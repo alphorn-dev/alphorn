@@ -8,7 +8,7 @@ vi.mock("@/lib/auth/server", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
-import { getAllTagsForOrg, getDashboardStats, getMessagesForOrg } from "@/app/(dashboard)/messages/actions";
+import { getAllTagsForOrg, getDashboardStats, getMessagesForOrg, getWebhooksForFilter } from "@/app/(dashboard)/messages/actions";
 
 const DAY = 86_400_000;
 
@@ -64,4 +64,26 @@ it("the dashboard counts 30 days, but its recent messages reach back further", a
   expect(stats.recentMessages).toHaveLength(3);
   // The card links to the same set of messages.
   expect((await getMessagesForOrg({ from: stats.from })).total).toBe(2);
+});
+
+it("shows the last page for a page number past the end", async () => {
+  auth.orgId = await seed(Array.from({ length: 30 }, () => ({})));
+  const result = await getMessagesForOrg({ page: "9" });
+  expect(result).toMatchObject({ total: 30, page: 2 });
+  expect(result.messages).toHaveLength(5);
+});
+
+it("offers disabled but not deleted webhooks as a filter", async () => {
+  auth.orgId = await seed([{}]);
+  await prisma.webhook.updateMany({ where: { organizationId: auth.orgId }, data: { enabled: false } });
+  expect(await getWebhooksForFilter()).toHaveLength(1);
+  await prisma.webhook.updateMany({ where: { organizationId: auth.orgId }, data: { deletedAt: new Date() } });
+  expect(await getWebhooksForFilter()).toHaveLength(0);
+});
+
+it("keeps the first-message step done after retention removed every message", async () => {
+  auth.orgId = await seed([]);
+  expect((await getDashboardStats()).setup.hasMessage).toBe(false);
+  await prisma.usageCounter.create({ data: { organizationId: auth.orgId, hour: new Date(Date.now() - 60 * DAY), count: 1 } });
+  expect((await getDashboardStats()).setup.hasMessage).toBe(true);
 });

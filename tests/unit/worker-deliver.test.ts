@@ -50,6 +50,8 @@ vi.mock("@/lib/logger", () => {
   return { logger };
 });
 
+const failedAt = new Date("2026-04-08T12:00:00Z");
+
 function makeDelivery(overrides: Record<string, unknown> = {}) {
   return {
     id: "del_1",
@@ -141,7 +143,7 @@ describe("handleDelivery", () => {
   it("marks the delivery failed when the channel type is unknown", async () => {
     mocks.findDelivery.mockResolvedValue(makeDelivery());
     mocks.getChannel.mockReturnValue(undefined);
-    mocks.updateDelivery.mockResolvedValue({});
+    mocks.updateDelivery.mockResolvedValue({ updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
     await handleDelivery({ deliveryId: "del_1" });
@@ -165,9 +167,7 @@ describe("handleDelivery", () => {
         lastError: "Unknown channel type: slack",
       },
     });
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
   });
 
   describe("throttle", () => {
@@ -262,7 +262,7 @@ describe("handleDelivery", () => {
       vi.useFakeTimers();
       vi.setSystemTime(now);
       mocks.findDelivery.mockResolvedValue(makeDelivery());
-      mocks.updateDelivery.mockResolvedValue({ attempts: 5 });
+      mocks.updateDelivery.mockResolvedValue({ attempts: 5, updatedAt: failedAt });
     });
     afterEach(() => vi.useRealTimers());
 
@@ -481,16 +481,14 @@ describe("handleDelivery", () => {
 
     mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 4 }));
     mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 5 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 5, updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
     await expect(
       handleDelivery({ deliveryId: "del_1" })
     ).resolves.toBeUndefined();
 
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
   });
 
   it("does not retry permanent channel errors and notifies immediately", async () => {
@@ -500,7 +498,7 @@ describe("handleDelivery", () => {
 
     mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 0 }));
     mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 1 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 1, updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
 
@@ -509,9 +507,7 @@ describe("handleDelivery", () => {
     ).resolves.toBeUndefined();
 
     expect(send).toHaveBeenCalledTimes(1);
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
     expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
       where: { id: "del_1" },
       data: {
@@ -534,7 +530,7 @@ describe("handleDelivery", () => {
       })
     );
     mocks.getChannel.mockReturnValue({ configSchema, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 1 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 1, updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
 
@@ -544,9 +540,7 @@ describe("handleDelivery", () => {
 
     // parse fails before send, no retry (resolves, not rejects), and notifies
     expect(send).not.toHaveBeenCalled();
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
     expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
       where: { id: "del_1" },
       data: {
@@ -582,7 +576,7 @@ describe("handleDelivery", () => {
     const send = vi.fn().mockRejectedValueOnce(bug);
     mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 4 }));
     mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 5 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 5, updatedAt: failedAt });
     vi.mocked(logger.error).mockClear();
     vi.mocked(logger.info).mockClear();
 

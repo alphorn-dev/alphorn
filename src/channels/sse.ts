@@ -2,6 +2,7 @@ import { z } from "zod";
 import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { PermanentChannelError, throwIfNotOk } from "./errors";
+import { internalServiceFetchOptions } from "@/lib/http/egress";
 import { publish } from "@/lib/sse/connection-registry";
 import { formatSseEvent, type SseConfig } from "@/lib/sse/format";
 import { meta } from "./sse.meta";
@@ -38,6 +39,7 @@ registerChannel({
       // Standalone mode: POST to external SSE server
       const url = `${process.env.SSE_SERVER_URL}/publish/${encodeURIComponent(streamKey)}`;
       const res = await fetchWithTimeout(url, {
+        ...internalServiceFetchOptions(),
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -126,3 +126,10 @@ describe("pulsewardSource", () => {
     expect(extractFromPayload({ body: alphornBody, headers: {}, mode: "none", templates })).toEqual(expected);
   });
 });
+
+describe("huge arrays", () => {
+  it("does not overflow the call stack", () => {
+    const tags = Array.from({ length: 200_000 }, () => "web");
+    expect(pulsewardSource.extract({ title: "t", message: "m", tags }, {}).tags).toEqual(["web"]);
+  });
+});

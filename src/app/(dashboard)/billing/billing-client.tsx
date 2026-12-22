@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
 import { unwrap } from "@/lib/action-result";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import {
   Card,
   CardContent,
@@ -309,7 +309,7 @@ export function BillingClient({ data }: { data: BillingData }) {
                 <>
                   {" "}
                   · Current period ends{" "}
-                  {formatDate(data.currentPeriodEnd)}
+                  <LocalTime date={data.currentPeriodEnd} dateOnly />
                 </>
               )}
             </CardDescription>

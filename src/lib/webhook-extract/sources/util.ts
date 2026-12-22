@@ -33,10 +33,16 @@ export function list(obj: unknown, path: string): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/** The first `max` characters, without half an emoji (a lone surrogate) at the cut. */
+export function cut(text: string, max: number): string {
+  const head = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
+}
+
 export function excerpt(text: string): string {
   const trimmed = text.trim();
   return trimmed.length > MAX_BODY_EXCERPT
-    ? `${trimmed.slice(0, MAX_BODY_EXCERPT)}…`
+    ? `${cut(trimmed, MAX_BODY_EXCERPT)}…`
     : trimmed;
 }
 
@@ -71,6 +77,35 @@ export function fromBaseUnits(raw: unknown, decimals: unknown): string | null {
 
 export function tags(...values: string[]): string[] {
   return [...new Set(values.filter(Boolean))];
+}
+
+// Stripe's lists (https://docs.stripe.com/currencies#zero-decimal), which cover Paddle's currencies
+// too. Not Intl's fraction digits: those are 0 for HUF, IDR, COP, ISK, ... although both send hundredths.
+const ZERO_DECIMAL = new Set([
+  "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "VND", "VUV", "XAF", "XOF", "XPF",
+]);
+const THREE_DECIMAL = new Set(["BHD", "JOD", "KWD", "OMR", "TND"]);
+
+/** An amount in the currency's minor unit (cents, or whole yen) as readable money. */
+export function formatMinorUnits(amount: number, currency: string): string {
+  const code = currency.toUpperCase();
+  const digits = ZERO_DECIMAL.has(code) ? 0 : THREE_DECIMAL.has(code) ? 3 : 2;
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency: code, maximumFractionDigits: digits }).format(
+      amount / 10 ** digits
+    );
+  } catch {
+    // Unknown ISO code from an untrusted payload.
+    return `${amount} ${currency}`;
+  }
+}
+
+/**
+ * Tags taken from a list of any length: unique, and few enough to spread into `tags()`
+ * (a huge array overflows the call stack). A message keeps at most 20 tags anyway.
+ */
+export function listTags(values: string[]): string[] {
+  return [...new Set(values)].slice(0, 20);
 }
 
 /**

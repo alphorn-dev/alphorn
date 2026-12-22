@@ -20,7 +20,7 @@ interface Delivery {
   status: string;
   attempts: number;
   lastError: string | null;
-  channel: { id: string; name: string; type: string };
+  channel: { id: string; name: string; type: string; deletedAt: Date | null };
 }
 
 const col = dataTableColumns<Delivery>();
@@ -46,7 +46,9 @@ export function DeliveriesTable({
   const [refreshing, setRefreshing] = useState(false);
 
   const hasPending = deliveries.some((d) => isInFlight(d.status));
-  const failedCount = deliveries.filter((d) => d.status === "FAILED" || d.status === "STALE").length;
+  const failedCount = deliveries.filter(
+    (d) => (d.status === "FAILED" || d.status === "STALE") && !d.channel.deletedAt,
+  ).length;
 
   const loadDeliveries = useCallback(async () => {
     const data = await getMessageDeliveries(messageId);
@@ -56,7 +58,10 @@ export function DeliveriesTable({
   // Auto-poll when there are pending/processing deliveries
   useEffect(() => {
     if (!hasPending) return;
-    const interval = setInterval(loadDeliveries, 2000);
+    const interval = setInterval(() => {
+      // The next tick tries again.
+      loadDeliveries().catch(() => {});
+    }, 2000);
     return () => clearInterval(interval);
   }, [hasPending, loadDeliveries]);
 
@@ -88,8 +93,13 @@ export function DeliveriesTable({
 
   async function handleRefresh() {
     setRefreshing(true);
-    await loadDeliveries();
-    setRefreshing(false);
+    try {
+      await loadDeliveries();
+    } catch (err) {
+      showError(err, "Failed to refresh");
+    } finally {
+      setRefreshing(false);
+    }
   }
 
   const columns = useMemo(() => [
@@ -99,11 +109,16 @@ export function DeliveriesTable({
       size: 180,
       enableSorting: true,
       enableHiding: false,
-      cell: ({ row }) => (
-        <Link href={`/channels/${row.original.channel.id}`} className="font-medium hover:underline">
-          {row.original.channel.name}
-        </Link>
-      ),
+      cell: ({ row }) => {
+        const { channel } = row.original;
+        return channel.deletedAt ? (
+          <span className="text-muted-foreground" title="Deleted channel">{channel.name}</span>
+        ) : (
+          <Link href={`/channels/${channel.id}`} className="font-medium hover:underline">
+            {channel.name}
+          </Link>
+        );
+      },
     }),
     col.accessor((d) => getChannelMeta(d.channel.type)?.displayName ?? d.channel.type, {
       id: "type",
@@ -151,7 +166,7 @@ export function DeliveriesTable({
             <Loader2 data-icon="inline-start" className="animate-spin" />
             Processing
           </Button>
-        ) : isAdminOrOwner && canResend ? (
+        ) : isAdminOrOwner && canResend && !d.channel.deletedAt ? (
           <Button
             size="sm"
             variant="outline"

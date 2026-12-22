@@ -17,6 +17,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import {
   DropdownMenu,
@@ -81,6 +82,9 @@ export function AppSidebar(props: Props) {
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = useSession();
+  const { setOpenMobile } = useSidebar();
+  // On mobile the sidebar covers the page it just opened.
+  const closeMobile = () => setOpenMobile(false);
 
   // Browser errors carry the user id (no email). Sign-out hard-reloads, which clears it.
   useEffect(() => {
@@ -108,7 +112,7 @@ export function AppSidebar(props: Props) {
   return (
     <Sidebar>
       <SidebarHeader className="p-4">
-        <Link href="/" className="flex items-center gap-2 font-bold text-lg tracking-tight">
+        <Link href="/" onClick={closeMobile} className="flex items-center gap-2 font-bold text-lg tracking-tight">
           <Image src="/logo.svg" alt="Alphorn" width={28} height={28} />
           {props.admin ? "Alphorn admin" : "Alphorn"}
         </Link>
@@ -133,7 +137,7 @@ export function AppSidebar(props: Props) {
                   <SidebarMenuItem key={item.href}>
                     <SidebarMenuButton
                       isActive={isActive}
-                      render={<Link href={item.href} />}
+                      render={<Link href={item.href} onClick={closeMobile} />}
                     >
                       <Icon className="h-4 w-4" />
                       <span>{item.title}</span>
@@ -160,7 +164,12 @@ export function AppSidebar(props: Props) {
             </div>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-[220px]">
-            <DropdownMenuItem onClick={() => router.push("/profile")}>
+            <DropdownMenuItem
+              onClick={() => {
+                closeMobile();
+                router.push("/profile");
+              }}
+            >
               <User className="mr-2 h-4 w-4" />
               Profile
             </DropdownMenuItem>

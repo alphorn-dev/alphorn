@@ -41,15 +41,14 @@ export interface DailyLatency {
 
 export interface MetricsData {
   totalMessages: number;
-  totalDeliveries: number;
   deliveredCount: number;
-  failedCount: number;
-  deliveryRate: number; // percentage
+  failedCount: number; // includes stale ones, like the channel page
+  deliveryRate: number | null; // percentage of the finished deliveries, null without any
   dailyMessages: DailyMessageCount[];
   dailyDeliveries: DailyDeliveryStats[];
   avgLatencyMs: number | null;
   avgRetries: number | null;
-  pendingCount: number;
+  pendingCount: number; // right now, whatever its age
   dailyLatency: DailyLatency[];
   topChannels: ChannelStats[];
   topWebhooks: WebhookStats[];
@@ -62,10 +61,9 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
   if (!orgId) {
     return {
       totalMessages: 0,
-      totalDeliveries: 0,
       deliveredCount: 0,
       failedCount: 0,
-      deliveryRate: 0,
+      deliveryRate: null,
       dailyMessages: [],
       dailyDeliveries: [],
       avgLatencyMs: null,
@@ -81,7 +79,9 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
   // Bounded: the range drives several aggregate queries.
   const range = Math.min(Math.max(Math.trunc(Number(days)) || 30, 1), 365);
   const since = new Date();
-  since.setDate(since.getDate() - range);
+  since.setUTCDate(since.getUTCDate() - range);
+  // The charts show UTC days: start with a whole one, like the dashboard. "24h" stays exact.
+  if (range > 1) since.setUTCHours(0, 0, 0, 0);
 
   // Few grouped queries, at most three at a time: they share the connection pool with incoming
   // webhooks. The totals and charts below are summed from the groups. A delivery is created in
@@ -94,13 +94,13 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
         AND "createdAt" >= ${since}
       GROUP BY 1, 2
     `,
-    prisma.$queryRaw<{ date: Date; channel_id: string; status: string; count: bigint; attempts: bigint }[]>`
+    prisma.$queryRaw<{ date: Date; channel_id: string; status: string; count: bigint; retries: bigint }[]>`
       SELECT
         DATE("Delivery"."createdAt") as date,
         "Delivery"."channelId" as channel_id,
         "Delivery"."status"::text as status,
         COUNT(*)::bigint as count,
-        SUM("Delivery"."attempts")::bigint as attempts
+        SUM(GREATEST("Delivery"."attempts" - 1, 0))::bigint as retries
       FROM "Delivery"
       JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
       WHERE "Channel"."organizationId" = ${orgId}
@@ -133,7 +133,7 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
       FROM "Delivery"
       JOIN "Channel" ON "Delivery"."channelId" = "Channel"."id"
       WHERE "Channel"."organizationId" = ${orgId}
-        AND "Delivery"."status" = 'FAILED'
+        AND "Delivery"."status" IN ('FAILED', 'STALE')
         AND "Delivery"."lastError" IS NOT NULL
         AND "Delivery"."createdAt" >= ${since}
       GROUP BY "Delivery"."lastError"
@@ -156,16 +156,16 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
 
   let deliveredCount = 0;
   let failedCount = 0;
-  let attempts = 0;
+  let retries = 0;
   const delMap = new Map<string, { delivered: number; failed: number }>();
   const byChannel = new Map<string, { delivered: number; failed: number; total: number }>();
   for (const g of deliveryGroups) {
     const n = Number(g.count);
     const delivered = g.status === "DELIVERED" ? n : 0;
-    const failed = g.status === "FAILED" ? n : 0;
+    const failed = g.status === "FAILED" || g.status === "STALE" ? n : 0;
     deliveredCount += delivered;
     failedCount += failed;
-    if (delivered || failed) attempts += Number(g.attempts);
+    if (delivered || failed) retries += Number(g.retries);
 
     const d = delMap.get(day(g.date)) ?? { delivered: 0, failed: 0 };
     delMap.set(day(g.date), { delivered: d.delivered + delivered, failed: d.failed + failed });
@@ -177,13 +177,10 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
     });
   }
 
-  const totalDeliveries = deliveredCount + failedCount + pendingCount;
-  const deliveryRate =
-    totalDeliveries > 0
-      ? Math.round((deliveredCount / totalDeliveries) * 1000) / 10
-      : 0;
-  const completed = deliveredCount + failedCount;
-  const avgRetries = attempts > 0 ? Math.round((attempts / completed) * 10) / 10 : null;
+  // Finished deliveries only; waiting ones have no outcome yet.
+  const finished = deliveredCount + failedCount;
+  const deliveryRate = finished > 0 ? Math.round((deliveredCount / finished) * 1000) / 10 : null;
+  const avgRetries = finished > 0 ? Math.round((retries / finished) * 10) / 10 : null;
 
   let latencyCount = 0;
   let latencySum = 0;
@@ -199,7 +196,7 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
   const dailyMessages: DailyMessageCount[] = [];
   const dailyDeliveries: DailyDeliveryStats[] = [];
   const dailyLatency: DailyLatency[] = [];
-  for (let d = new Date(since); d <= new Date(); d.setDate(d.getDate() + 1)) {
+  for (let d = new Date(since); d <= new Date(); d.setUTCDate(d.getUTCDate() + 1)) {
     const key = day(d);
     dailyMessages.push({ date: key, count: msgMap.get(key) ?? 0 });
     const del = delMap.get(key);
@@ -242,7 +239,6 @@ export async function getMetrics(days: number = 30): Promise<MetricsData> {
 
   return {
     totalMessages,
-    totalDeliveries,
     deliveredCount,
     failedCount,
     deliveryRate,

@@ -1,5 +1,9 @@
 import { nanoid } from "nanoid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ headers: new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => state.headers }));
+vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
 // Billing (hosted) is on when Paddle is configured; env must be set before
 // paddleEnv's cache is first read.
@@ -12,6 +16,7 @@ process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN = "test_client_token";
 
 const { auth } = await import("@/lib/auth");
 const { prisma } = await import("@/lib/db");
+const { transferOwnership } = await import("@/app/(dashboard)/settings/members-actions");
 
 async function signUp() {
   const { headers } = await auth.api.signUpEmail({
@@ -66,5 +71,69 @@ describe("free project limit (hosted)", () => {
 
     expect((await prisma.member.findUniqueOrThrow({ where: { id: member.id } })).role).toBe("owner");
     expect(await prisma.invitation.count()).toBe(0);
+  });
+
+  it("holds when projects are created in parallel", async () => {
+    const headers = await signUp();
+    await create(headers);
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => create(headers)));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    expect(await prisma.organization.count()).toBe(3);
+  });
+
+  /** A project of a fresh owner with an admin who owns `owned` free projects. */
+  async function withAdmin(owned: number) {
+    const owner = await signUp();
+    const org = (await create(owner))!;
+    const admin = await signUp();
+    for (let i = 0; i < owned; i++) await create(admin);
+    const userId = (await auth.api.getSession({ headers: admin }))!.user.id;
+    const memberId = nanoid();
+    await prisma.member.create({ data: { id: memberId, organizationId: org.id, userId, role: "admin" } });
+    state.headers = owner;
+    const owners = async () =>
+      (await prisma.member.findMany({ where: { organizationId: org.id, role: "owner" } })).map((m) => m.id === memberId);
+    return { owner, admin, orgId: org.id, memberId, userId, owners };
+  }
+
+  it("applies to the new owner of a transferred project, unless it is paid", async () => {
+    const p = await withAdmin(3);
+    expect(await transferOwnership(p.memberId)).toMatchObject({ ok: false, error: expect.stringContaining("already owns 3 projects") });
+    expect(await p.owners()).toEqual([false]);
+
+    await prisma.subscription.update({ where: { organizationId: p.orgId }, data: { plan: "pro", status: "active" } });
+    expect(await transferOwnership(p.memberId)).toMatchObject({ ok: true });
+    expect(await p.owners()).toEqual([true]);
+  });
+
+  it("applies to a member promoted to owner and to an owner invitation", async () => {
+    const p = await withAdmin(3);
+    const promote = () =>
+      auth.api.updateMemberRole({ headers: p.owner, body: { organizationId: p.orgId, memberId: p.memberId, role: "owner" } });
+    await expect(promote()).rejects.toMatchObject({ status: "FORBIDDEN" });
+    expect(await p.owners()).toEqual([false]);
+
+    await prisma.member.delete({ where: { id: p.memberId } });
+    const { email } = await prisma.user.findUniqueOrThrow({ where: { id: p.userId } });
+    const invitation = (await auth.api.createInvitation({
+      headers: p.owner,
+      body: { organizationId: p.orgId, email, role: "owner" },
+    })) as { id: string };
+    await expect(
+      auth.api.acceptInvitation({ headers: p.admin, body: { invitationId: invitation.id } }),
+    ).rejects.toMatchObject({ status: "FORBIDDEN" });
+    expect(await p.owners()).toEqual([false]);
+  });
+
+  it("two transfers in parallel leave one owner", async () => {
+    const p = await withAdmin(0);
+    const second = await signUp();
+    const secondId = nanoid();
+    await prisma.member.create({
+      data: { id: secondId, organizationId: p.orgId, userId: (await auth.api.getSession({ headers: second }))!.user.id, role: "admin" },
+    });
+    const results = await Promise.all([transferOwnership(p.memberId), transferOwnership(secondId)]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(await p.owners()).toHaveLength(1);
   });
 });

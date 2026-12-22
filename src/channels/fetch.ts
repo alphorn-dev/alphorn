@@ -1,4 +1,4 @@
-import { PermanentChannelError } from "./errors";
+import { PermanentChannelError, rememberSecrets } from "./errors";
 
 // 15s is long enough for slow-but-alive webhook targets and short enough that
 // a hung endpoint doesn't tie up a worker slot until pg-boss' 5min expiry.
@@ -20,17 +20,24 @@ export async function fetchWithTimeout(
 ): Promise<Response> {
   const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
   if (!init.method || init.method === "GET" || init.method === "HEAD") {
-    return fetch(url, { ...init, signal });
+    const res = await request(url, { ...init, signal });
+    if (!res.ok) rememberSecrets(res, [url], init.headers);
+    return res;
   }
 
   let current = url;
   let headers = init.headers;
+  const urls: (string | URL)[] = [];
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetch(current, { ...init, headers, signal, redirect: "manual" });
+    const res = await request(current, { ...init, headers, signal, redirect: "manual" });
     const isRedirect = [301, 302, 303, 307, 308].includes(res.status);
     const dropsBody = res.status === 303 || (init.method === "POST" && (res.status === 301 || res.status === 302));
     const location = res.headers.get("location");
-    if (!dropsBody && !(isRedirect && location)) return res;
+    urls.push(current);
+    if (!dropsBody && !(isRedirect && location)) {
+      if (!res.ok) rememberSecrets(res, urls, init.headers);
+      return res;
+    }
     await res.body?.cancel();
 
     const from = new URL(current);
@@ -59,6 +66,22 @@ export async function fetchWithTimeout(
     current = next;
   }
   throw new PermanentChannelError("The target redirected too many times.");
+}
+
+/**
+ * fetch without its messages about an unusable URL or header: they contain the full value, so a
+ * password in the URL or a token with a pasted line break. A retry can't fix either.
+ */
+async function request(url: string | URL, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    // "fetch failed" is every network error, with the reason only in `cause`.
+    if (!(err instanceof TypeError) || err.message === "fetch failed") throw err;
+    throw new PermanentChannelError(
+      "The request could not be built. Check the channel settings: the URL must be valid and without user:password@, and tokens and headers must not contain line breaks or special characters.",
+    );
+  }
 }
 
 function redirectError(status: number, message: string): PermanentChannelError {

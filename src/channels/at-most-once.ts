@@ -1,5 +1,5 @@
 import { fetchWithTimeout } from "./fetch";
-import { PermanentChannelError, throwIfNotOk } from "./errors";
+import { errorBody, PermanentChannelError, throwIfNotOk } from "./errors";
 
 const NOT_RETRIED = "Not retried to avoid a duplicate.";
 
@@ -22,7 +22,7 @@ export async function postAtMostOnce(url: string, init: RequestInit, label: stri
     throw new PermanentChannelError(`${label} request failed (${reason}). ${NOT_RETRIED}`);
   }
   if (res.status === 429 || res.status >= 500) {
-    const body = (await res.text().catch(() => "")).slice(0, 500);
+    const body = await errorBody(res).catch(() => "");
     const note = res.status === 429 ? "Rate limited, not sent. Resend it later." : NOT_RETRIED;
     throw Object.assign(new PermanentChannelError(`${label} error ${res.status}: ${body}. ${note}`), {
       status: res.status,

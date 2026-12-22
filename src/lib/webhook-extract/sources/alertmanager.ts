@@ -9,12 +9,26 @@ import {
   type AutoResult,
 } from "./util";
 
-function alertPriority(body: Body): number {
-  if (str(body, "status") === "resolved") return 2;
-  const severity = str(body, "commonLabels.severity").toLowerCase();
-  if (severity === "critical") return 5;
-  if (severity === "info") return 3;
+function severityPriority(severity: string): number {
+  const level = severity.toLowerCase();
+  if (level === "critical") return 5;
+  if (level === "info") return 3;
   return 4;
+}
+
+// commonLabels has a severity only when all alerts of the group share it; otherwise the
+// highest one that is still firing counts.
+function groupSeverity(body: Body): string {
+  const common = str(body, "commonLabels.severity");
+  if (common) return common;
+  return list(body, "alerts")
+    .filter((a) => str(a, "status") === "firing")
+    .map((a) => str(a, "labels.severity"))
+    .reduce((top, s, i) => (i === 0 || severityPriority(s) > severityPriority(top) ? s : top), "");
+}
+
+function alertPriority(body: Body): number {
+  return str(body, "status") === "resolved" ? 2 : severityPriority(groupSeverity(body));
 }
 
 function alertmanager(body: Body): AutoResult {
@@ -34,7 +48,7 @@ function alertmanager(body: Body): AutoResult {
       str(body, "externalURL")
     ),
     priority: alertPriority(body),
-    tags: tags("alertmanager", status, str(body, "commonLabels.severity")),
+    tags: tags("alertmanager", status, groupSeverity(body)),
   };
 }
 
@@ -45,7 +59,7 @@ function grafana(body: Body): AutoResult {
     // Grafana pre-renders title/message from its notification templates.
     title: str(body, "title") || base.title,
     message: str(body, "message") || base.message,
-    tags: tags("grafana", str(body, "status"), str(body, "commonLabels.severity")),
+    tags: tags("grafana", str(body, "status"), groupSeverity(body)),
   };
 }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useSession, authClient } from "@/lib/auth/client";
+import { authClient } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,14 +17,15 @@ import { showError } from "@/lib/toast-error";
 import { ChangeEmailDialog } from "./change-email-dialog";
 
 export function ProfileSection({
+  user,
   mailerConfigured,
   userHasPassword,
 }: {
+  user: { name: string; email: string };
   mailerConfigured: boolean;
   userHasPassword: boolean;
 }) {
-  const { data: session } = useSession();
-  const [name, setName] = useState(session?.user?.name || "");
+  const [name, setName] = useState(user.name);
   const [savingName, setSavingName] = useState(false);
   const [emailDialogOpen, setEmailDialogOpen] = useState(false);
 
@@ -65,13 +66,14 @@ export function ProfileSection({
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
+              maxLength={100}
               disabled={savingName}
             />
           </div>
           <div className="space-y-2">
             <Label>Email</Label>
             <div className="flex gap-2">
-              <Input value={session?.user?.email || ""} disabled className="flex-1" />
+              <Input value={user.email} disabled className="flex-1" />
               {canChangeEmail && (
                 <Button
                   type="button"

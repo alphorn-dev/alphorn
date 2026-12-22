@@ -295,3 +295,17 @@ describe("evaluateCondition - payload", () => {
     expect(evaluateCondition(m, c)).toBe(true);
   });
 });
+
+describe("filters stored before the schema was stricter", () => {
+  it("evaluates a between condition with a single number as no match instead of throwing", () => {
+    const filter = {
+      groups: [
+        { conditions: [{ field: "priority", operator: "between", value: 3 }] },
+        { conditions: [{ field: "title", operator: "equals", value: "ok" }] },
+      ],
+    } as FilterDefinition;
+    const message = { message: "m", priority: 3, tags: [], payload: null };
+    expect(evaluateFilter({ ...message, title: "no" }, filter)).toBe(false);
+    expect(evaluateFilter({ ...message, title: "ok" }, filter)).toBe(true);
+  });
+});

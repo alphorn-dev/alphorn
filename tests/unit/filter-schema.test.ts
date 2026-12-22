@@ -186,5 +186,26 @@ describe("FilterDefinition bounds", () => {
     expect(parse({ ...condition, path: "data.type" })).toBe(true);
     expect(parse({ ...condition, path: "a".repeat(201) })).toBe(false);
   });
-});
 
+  it("ties the priority value to the operator and rejects conditions that never match", () => {
+    const priority = (operator: string, value: unknown) =>
+      validateFilter({ groups: [{ conditions: [{ field: "priority", operator, value }] }] } as FilterDefinition);
+    expect(priority("between", 3)).toMatch(/^Group 1: Between requires two/);
+    expect(priority("equals", [1, 3])).toMatch(/single priority/);
+    expect(priority("between", [4, 2])).toMatch(/must not be higher/);
+    expect(priority("greater_than", 5)).toMatch(/greater than 5/);
+    expect(priority("less_than", 1)).toMatch(/less than 1/);
+    for (const [operator, value] of [["between", [3, 3]], ["greater_than", 4], ["less_than", 2], ["not_equals", 5]] as const) {
+      expect(priority(operator, value)).toBeNull();
+    }
+  });
+
+  it("trims tags and rejects blank ones and texts longer than a title", () => {
+    const tags = FilterDefinition.parse({ groups: [{ conditions: [{ field: "tags", operator: "has_any_of", value: [" ops "] }] }] });
+    expect(tags.groups[0].conditions[0].value).toEqual(["ops"]);
+    expect(parse({ field: "tags", operator: "has_any_of", value: [" "] })).toBe(false);
+    expect(parse({ field: "title", operator: "contains", value: "x".repeat(201) })).toBe(false);
+    expect(parse({ field: "title", operator: "not_contains", value: "x".repeat(201) })).toBe(true);
+    expect(parse({ field: "message", operator: "contains", value: "x".repeat(201) })).toBe(true);
+  });
+});

@@ -67,7 +67,9 @@ function evaluatePriority(
     case "less_than":
       return priority < (value as number);
     case "between": {
-      const [min, max] = value as number[];
+      // Filters stored before the schema tied the value to the operator can hold a single number.
+      if (!Array.isArray(value)) return false;
+      const [min, max] = value;
       return priority >= min && priority <= max;
     }
     default:

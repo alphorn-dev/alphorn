@@ -181,16 +181,11 @@ export async function deleteProject(): Promise<ActionResult> {
     });
 
     // Session.activeOrganizationId has no FK to Organization, so deletion leaves
-    // a dangling reference. Point the session at another org the user belongs
-    // to, or clear it so the dashboard layout can redirect to /new-project.
-    const next = await prisma.member.findFirst({
-      where: { userId: session.user.id },
-      select: { organizationId: true },
-      orderBy: { createdAt: "asc" },
-    });
+    // a dangling reference. Clear it: the next page load picks a project the
+    // user can open (getSession()) or redirects to /new-project.
     await auth.api.setActiveOrganization({
       headers: await headers(),
-      body: { organizationId: next?.organizationId ?? null },
+      body: { organizationId: null },
     });
   });
 }

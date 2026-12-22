@@ -3,6 +3,7 @@ import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
 import { truncate } from "./truncate";
+import { showMarkdownLinks } from "./utils";
 import { meta } from "./discord.meta";
 
 // Discord embed limits: title 256 chars, description 4096 chars.
@@ -10,7 +11,12 @@ const DISCORD_TITLE_MAX = 256;
 const DISCORD_DESCRIPTION_MAX = 4096;
 
 const configSchema = z.object({
-  webhookUrl: z.string().url("Must be a valid URL").startsWith("https://discord.com/api/webhooks/", "Must be a Discord webhook URL"),
+  // The old domain and the Canary/PTB clients copy other hosts; all of them mean the same webhook.
+  webhookUrl: z
+    .string()
+    .url("Must be a valid URL")
+    .regex(/^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\//, "Must be a Discord webhook URL")
+    .transform((url) => url.replace(/^https:\/\/[^/]+/, "https://discord.com")),
 });
 
 registerChannel({
@@ -24,8 +30,8 @@ registerChannel({
       body: JSON.stringify({
         embeds: [
           {
-            title: notification.title != null ? truncate(notification.title, DISCORD_TITLE_MAX) : undefined,
-            description: truncate(notification.message, DISCORD_DESCRIPTION_MAX),
+            title: notification.title != null ? truncate(showMarkdownLinks(notification.title), DISCORD_TITLE_MAX) : undefined,
+            description: truncate(showMarkdownLinks(notification.message), DISCORD_DESCRIPTION_MAX),
             color: 0x5865f2,
             timestamp: new Date().toISOString(),
           },

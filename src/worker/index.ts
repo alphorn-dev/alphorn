@@ -1,5 +1,7 @@
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { DeliveryRetryError, handleDelivery, type DeliveryJobData } from "./deliver";
+import { handleFailureAlert } from "./failure-alert";
+import { FAILURE_ALERT_QUEUE, type FailureAlertJobData } from "./failure-notifier";
 import { startSweep } from "./sweep";
 import { startAuditRetention, startRetentionSweep } from "./retention";
 import { startPlanExpiry } from "./plan-expiry";
@@ -25,8 +27,10 @@ export async function startWorker() {
   };
   // createQueue is a no-op for an existing queue, so changed options would
   // never reach a deployed database without the updateQueue.
-  await queue.createQueue(DELIVERY_QUEUE, options);
-  await queue.updateQueue(DELIVERY_QUEUE, options);
+  for (const name of [DELIVERY_QUEUE, FAILURE_ALERT_QUEUE]) {
+    await queue.createQueue(name, options);
+    await queue.updateQueue(name, options);
+  }
 
   const concurrency = Number(process.env.WORKER_CONCURRENCY) || 20;
   await queue.work<DeliveryJobData>(
@@ -57,6 +61,25 @@ export async function startWorker() {
         }),
       );
     }
+  );
+
+  // Apart from the deliveries: a backlog of them must not hold up the alert about it. One slot per
+  // alert channel, so a hanging one does not block the others.
+  await queue.work<FailureAlertJobData>(
+    FAILURE_ALERT_QUEUE,
+    { localConcurrency: 2, localGroupConcurrency: 1, burstWhenBatchFull: true },
+    async (jobs: Job<FailureAlertJobData>[]) => {
+      for (const job of jobs) {
+        try {
+          await handleFailureAlert(job.data);
+        } catch (err) {
+          if (!(err instanceof DeliveryRetryError)) {
+            logger.error({ err, component: "worker", channelId: job.data.channelId }, "Failure notification job failed");
+          }
+          throw err;
+        }
+      }
+    },
   );
 
   startSweep();

@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requireInstanceAdmin } from "@/lib/auth/server";
 import { isInstanceAdmin } from "@/lib/auth/instance-admin";
 import { getUserDetail } from "@/lib/admin/queries";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { BreadcrumbLabel } from "@/components/breadcrumbs";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,7 +26,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">{user.name}</h1>
-          {user.disabledAt && <Badge variant="destructive">Locked since {formatDate(user.disabledAt)}</Badge>}
+          {user.disabledAt && <Badge variant="destructive">Locked since <LocalTime date={user.disabledAt} dateOnly /></Badge>}
         </div>
         <p className="text-sm text-muted-foreground">
           {user.email} · <span className="font-mono">{user.id}</span> ·{" "}
@@ -46,7 +46,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
             <div><dt className="text-muted-foreground">Authenticator app</dt><dd className="font-semibold">{user.twoFactorEnabled ? "Yes" : "No"}</dd></div>
             <div><dt className="text-muted-foreground">Passkeys</dt><dd className="font-semibold">{user.passkeys}</dd></div>
             <div><dt className="text-muted-foreground">Active sessions</dt><dd className="font-semibold">{user.activeSessions}</dd></div>
-            <div><dt className="text-muted-foreground">Created</dt><dd className="font-semibold">{formatDate(user.createdAt)}</dd></div>
+            <div><dt className="text-muted-foreground">Created</dt><dd className="font-semibold"><LocalTime date={user.createdAt} dateOnly /></dd></div>
           </dl>
           <UserActions userId={user.id} emailVerified={user.emailVerified} locked={!!user.disabledAt} canLock={canLock} />
         </CardContent>

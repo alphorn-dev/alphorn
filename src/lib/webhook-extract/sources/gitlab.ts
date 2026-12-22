@@ -46,7 +46,8 @@ function gitlab(kind: string, body: Body): AutoResult {
     tags: tags("gitlab", kind, str(body, "project.name").toLowerCase(), state),
   });
 
-  switch (kind) {
+  // "Confidential Issue Hook" and "Confidential Note Hook" carry the same payload as the public ones.
+  switch (kind.replace(/^confidential_/, "")) {
     case "push":
     case "tag_push": {
       const isTag = kind === "tag_push";

@@ -7,7 +7,7 @@ import { CopyButton } from "@/components/copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SquarePen } from "lucide-react";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 
 export interface WebhookRow {
   id: string;
@@ -113,7 +113,7 @@ export function WebhooksTable({
       header: "Created",
       size: 130,
       enableSorting: true,
-      cell: ({ getValue }) => formatDate(getValue()),
+      cell: ({ getValue }) => <LocalTime date={getValue()} dateOnly />,
     }),
     ...(isAdminOrOwner
       ? [

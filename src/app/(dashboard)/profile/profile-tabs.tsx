@@ -8,12 +8,14 @@ import { DeleteAccountCard } from "./delete-account";
 import { ShieldAlert } from "lucide-react";
 
 export function ProfileTabs({
+  user,
   orgsRequiring2FACount,
   mailerConfigured,
   userHasPassword,
   userHasTotp,
   passkeys,
 }: {
+  user: { name: string; email: string };
   orgsRequiring2FACount: number;
   mailerConfigured: boolean;
   userHasPassword: boolean;
@@ -45,6 +47,7 @@ export function ProfileTabs({
 
         <TabsContent value="account" className="mt-6">
           <ProfileSection
+            user={user}
             mailerConfigured={mailerConfigured}
             userHasPassword={userHasPassword}
           />

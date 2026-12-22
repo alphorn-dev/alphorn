@@ -69,6 +69,11 @@ describe("awsSnsSource", () => {
       expect(awsSnsSource.detect(unsubscribeConfirmation, {})).toBe(true);
     });
 
+    it("leaves a raw delivery to the sources that match the user's own body", () => {
+      const raw = { ...SNS_HEADERS, "x-amz-sns-rawdelivery": "true" };
+      expect(awsSnsSource.detect({ title: "Deploy", message: "done" }, raw)).toBe(false);
+    });
+
     it("does not match a generic title/message payload", () => {
       expect(awsSnsSource.detect({ title: "Hi", message: "Yo" }, {})).toBe(false);
     });

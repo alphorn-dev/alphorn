@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { messageOrderBy, parsePageSize } from "@/app/(dashboard)/messages/query";
+import { messageOrderBy, parseList, parsePageSize, toList } from "@/app/(dashboard)/messages/query";
 
 describe("messageOrderBy", () => {
   it("defaults to newest first for missing or invalid sorts", () => {
@@ -27,5 +27,24 @@ describe("parsePageSize", () => {
     expect(parsePageSize("100")).toBe(100);
     expect(parsePageSize("10000")).toBe(25);
     expect(parsePageSize(undefined)).toBe(25);
+  });
+});
+
+describe("URL lists", () => {
+  it("round-trips values with commas and backslashes", () => {
+    for (const list of [["a", "b"], ["a,b", "c"], ["x\\", "y"], ["\\,", ","], ["100%"]]) {
+      expect(parseList(toList(list))).toEqual(list);
+    }
+  });
+
+  it("reads links from before commas were escaped", () => {
+    expect(parseList("a,b")).toEqual(["a", "b"]);
+    expect(parseList("App\\Jobs\\Send,b")).toEqual(["App\\Jobs\\Send", "b"]);
+  });
+
+  it("treats a missing or empty list as no filter", () => {
+    expect(parseList(undefined)).toEqual([]);
+    expect(parseList("")).toEqual([]);
+    expect(toList([])).toBeUndefined();
   });
 });

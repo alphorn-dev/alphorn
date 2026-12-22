@@ -25,6 +25,13 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **Pages with deliveries in progress refresh less often**: every 5 seconds for the first minute, then every 30 seconds, and not at all in a background tab.
 - **Expired data is cleaned up automatically, also on self-hosted instances**: an hourly job deletes sessions 7 days and invite links 90 days after they expire, hourly usage counters after 400 days, and deleted webhooks and channels after 400 days once they have no messages or deliveries left. Messages are not affected: self-hosted instances still keep them forever.
 - **The database is migrated in batches on the first start**: every stored message gets its project id, so an instance with millions of messages takes a few minutes to start once. In a rolling upgrade, instances of the previous version keep working meanwhile.
+- **Failure notifications are grouped**: the first failed delivery of a channel alerts at once, further failures of that channel are combined into at most one notification per 15 minutes, with their number. An outage no longer floods the notification channel.
+- **The channel that receives failure notifications can't be deleted or disabled** until you choose another one or "None" in the project settings. Before, the notifications silently stopped.
+- **Notifications with an empty body now arrive**: most channels refused the blank text, so a short standard text is sent instead.
+- **Channel filters that can never match are refused when you save them**, for example "priority greater than 5" or a "between" with the higher value first. Saved filters keep working; if one is affected, the next save of that webhook asks you to correct it.
+- **Metrics count deliveries correctly**: stale deliveries count as failed, the delivery rate covers only finished deliveries of the selected period, and average retries no longer counts the first attempt. Charts are labelled as UTC days.
+- **More detail for known senders**: GitHub check runs, GitLab confidential issues and comments, Sentry comments and installations, Sonarr/Radarr rename and delete events, Shopify customers (ID only) and Supabase rows without an id (column names only).
+- **Channel tests are limited to 20, and resends to 60, per minute and project.**
 
 ### Fixed
 
@@ -55,6 +62,29 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **SSE clients that stop reading no longer use up server memory**: a client that falls more than 4 MB behind (4 times `WEBHOOK_MAX_BODY_BYTES` if you raised it) is disconnected and can reconnect.
 - **The standalone SSE server no longer locks a stream with "Too many connections"**: clients that disconnected while the stream was being opened were counted forever.
 - **The standalone SSE server delivers large notifications correctly**: payloads close to the 1 MB webhook limit were rejected, and non-ASCII characters in large payloads could be garbled. If you changed `WEBHOOK_MAX_BODY_BYTES`, set the same value on the SSE server.
+- **Failure notifications are no longer lost when their target is busy or briefly down**, and deliveries that expire or get stuck now trigger one too, for example after a longer worker downtime.
+- **Resending a delivery can no longer send it twice** when the worker or another resend picks it up at the same moment. Deliveries of deleted channels can't be resent.
+- **Retries no longer open duplicate PagerDuty or Opsgenie alerts or repeat Matrix messages.** Separate notifications and manual resends still arrive separately.
+- **A queue error no longer creates duplicate messages**: a stored message is confirmed to the sender and delivered later by the worker.
+- **Email deliveries fail visibly when the mail server rejects some of the recipients**: they were shown as delivered.
+- **SSE channels work with the egress proxy and the standalone SSE server together**: publishing to `SSE_SERVER_URL` no longer goes through `EGRESS_PROXY_URL`, which refuses internal addresses. Channel URLs entered by users still go through the proxy.
+- **The connection count of SSE channels is correct with a standalone SSE server.** Set `SSE_SERVER_URL` on the web process as well to see it; without it no count is shown.
+- **Vonage SMS with emoji or non-Latin text arrives readable.** Messages are cut at 1,600 characters, and an SMS of which only some parts were accepted is shown as failed and not sent again.
+- **Smaller channel fixes**: Discord webhook URLs from `discordapp.com`, Canary and PTB are accepted, long non-ASCII ntfy messages are shortened instead of arriving as a file, long Teams titles wrap, a trailing comma in SendGrid's recipients is ignored, and texts are no longer cut in the middle of an emoji.
+- **Form-encoded webhooks are understood**: GitHub webhooks with the form content type and older Slack integrations are formatted like JSON ones.
+- **Wrong amounts and priorities corrected**: Stripe and Paddle amounts in currencies such as HUF, ISK, UGX, IDR and COP were 100 times too high. Resolved Sentry issues and Statuspage postmortems no longer arrive as urgent, and Alertmanager and Grafana groups get the priority of the most severe alert still firing.
+- **Amazon SNS raw message delivery uses your own title and message.**
+- **Non-ASCII `X-Title` and `X-Tags` headers are readable**, and templates can use names with a hyphen, such as `{$headers.x-github-event}`.
+- **Certain unusual payloads no longer cause a server error**: very large lists, deeply nested duplicate keys and a malformed priority filter.
+- **Joining a project that requires two-factor authentication no longer shows "Failed to join"**: you join and are led to your profile to set it up. If all your projects require it, Alphorn says so instead of showing empty pages.
+- **Signing up from an invitation leads back to it after you verify your email.** People invited by email no longer get an extra project of their own.
+- **Creating an invite link works over plain HTTP**: the link is shown for copying by hand. Expired invitations are marked as expired.
+- **Two ownership transfers at the same time no longer leave two owners**, and parallel requests can no longer re-enable more webhooks or channels than the plan allows.
+- **The free-project limit also applies to transferred projects and projects created in parallel** (hosted only).
+- **Message filters are reliable**: priority "Min", tags with commas, disabled webhooks and fast typing in the search box work. Invalid links and page numbers past the end show the list instead of an error or an empty page.
+- **Times use your timezone** throughout the dashboard, and the message date filters say that they use UTC.
+- **Editing channels and filters no longer loses input**: typing a header name can't remove another header, a tag typed without Enter is kept, and the filter test reports invalid JSON.
+- **Various dashboard fixes**: "Assign to Copilot" shows its real default (off), the mobile sidebar closes after tapping a link, the send dialog shows why a message was refused, the cURL example works with an API key, two-factor sign-in returns to the page you were heading to, and the profile name is no longer empty after a reload.
 
 ### Security
 
@@ -65,6 +95,15 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 - **Invitations stop working when their sender loses access**: an email invitation is refused once the person who sent it is no longer an owner or admin of the project, as invite links already were. A removed admin could get back in through an invitation they had sent earlier. With `DISABLE_SIGNUP=true` such an invitation no longer allows creating an account either. Invitations from people who have left or been demoted must be sent again.
 - **Sign-in limits hold for their full 10 minutes**: the counters behind the password sign-in limits per account, and behind the limit of one "you already have an account" email per hour, could be deleted after about a minute, which allowed far more attempts than intended.
 - **Hosted billing: a checkout is tied to the Paddle customer of the signed-in user**: completing it with someone else's email address could link that person's Paddle customer, and with it their billing portal, to another project. If a customer pays for several projects, only that person can open the portal; other admins can still cancel their own project's subscription.
+- **Channel credentials no longer appear in delivery errors**: a password in a channel URL, a token with a pasted line break, or a target that echoes the request could put credentials into the error text that all project members and the failure notification channel see. Errors already stored are not changed. Channel URLs containing `user:password@` are refused when saving (they never worked); use a header instead where the channel supports it.
+- **Text from a webhook can no longer ping people or disguise links in chat channels**: `@channel`, `@here`, `@all` and user mentions no longer notify anyone in Slack, Mattermost, Rocket.Chat and Zulip, and links with a label are shown as "label (url)" there and in Discord and Microsoft Teams. Google Chat shows HTML as plain text. If you used a mention in a message template to alert people, use the chat's own notification settings instead.
+- **A project's two-factor requirement also covers requests that name another project in the URL**: until now such a request could still act on the project a session had open when the requirement was switched on.
+- **Invitation emails are rate limited**: at most 30 per hour and person and 60 per hour and project, including resends, so an account cannot use your mail server for spam. User names are limited to 100 characters.
+- **Sign-in tokens from GitHub, Google, Microsoft and OIDC are no longer stored**: Alphorn does not access your account at the provider, so it does not need them. Tokens stored by earlier versions are deleted from the database at the first start. Nobody has to sign in again. With your own OIDC provider, signing out of Alphorn no longer passes it an ID token, so a provider logout may ask for confirmation.
+- **GitHub and Google accounts link to an existing account only with a verified email address.** Accounts that are already linked keep working.
+- **Changing your email no longer reveals whether another address has an account.**
+- **Encrypted values with a shortened authentication tag are rejected.** Existing data is not affected.
+- **The Docker image installs its migration tool from a lockfile** and pins its base image, and images are published only after all checks pass.
 
 ## [2.0.0] - 2026-12-13
 

@@ -14,6 +14,51 @@ export function isPermanentChannelError(
   return err instanceof PermanentChannelError;
 }
 
+// Request secrets per response, for redaction: see rememberSecrets.
+const responseSecrets = new WeakMap<Response, string[]>();
+
+/**
+ * Notes what must not be shown if this response turns out to be an error: the paths and queries of
+ * the called URLs (webhook URLs carry their token there) and the header values. Many targets echo
+ * them ("Cannot POST /hooks/<token>"), and all project members can read a delivery error.
+ */
+export function rememberSecrets(res: Response, urls: (string | URL)[], headers: HeadersInit | undefined): void {
+  const found = urls.flatMap((url) => {
+    const { pathname, search } = new URL(url);
+    // Only parts that look like an id or a token, so that words of the error text survive.
+    const parts = pathname.split("/").filter((p) => p.length >= 16 || (p.length >= 8 && /\d/.test(p)));
+    const query = search.slice(1).split("&").map((p) => p.slice(p.indexOf("=") + 1));
+    return [pathname + search, pathname, ...parts, ...query];
+  });
+  for (const [name, value] of new Headers(headers)) {
+    if (name === "content-type" || name === "accept") continue;
+    const credential = value.slice(value.lastIndexOf(" ") + 1);
+    found.push(value, credential);
+    if (/^basic /i.test(value)) {
+      const pair = Buffer.from(credential, "base64").toString("latin1");
+      found.push(pair, pair.slice(pair.indexOf(":") + 1));
+    }
+  }
+  const all = new Set(found.flatMap((s) => [s, decodeOrKeep(s)]).filter((s) => s.length >= 6));
+  // Longest first: replacing a part would hide the rest of the longer one.
+  responseSecrets.set(res, [...all].sort((a, b) => b.length - a.length));
+}
+
+function decodeOrKeep(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** The response text for an error message: without the request's secrets, then capped. */
+export async function errorBody(res: Response): Promise<string> {
+  let body = await res.text();
+  for (const secret of responseSecrets.get(res) ?? []) body = body.replaceAll(secret, "[redacted]");
+  return body.slice(0, 500);
+}
+
 /**
  * Throws a standardized Error if the response is not ok. 4xx (other than 429)
  * is treated as permanent so pg-boss short-circuits retries on bad auth, bad
@@ -28,7 +73,7 @@ export async function throwIfNotOk(
   if (res.ok) return;
   // Capped: the message lands in Delivery.lastError, the UI, Sentry and
   // failure notifications, and some APIs echo the whole request back.
-  const body = (await res.text()).slice(0, 500);
+  const body = await errorBody(res);
   const msg = `${label} error ${res.status}: ${body}`;
   const err =
     res.status !== 429 && res.status >= 400 && res.status < 500

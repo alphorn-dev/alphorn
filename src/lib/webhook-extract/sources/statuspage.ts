@@ -37,7 +37,8 @@ function incident(body: Body): AutoResult {
   return {
     title: `${name}: ${status || "updated"}`,
     message: lines(excerpt(str(latest, "body")), str(body, "incident.shortlink")),
-    priority: status === "resolved" ? 2 : (lookup(INCIDENT_IMPACT_PRIORITY, impact) ?? null),
+    // The postmortem is published after the incident is over.
+    priority: status === "resolved" || status === "postmortem" ? 2 : (lookup(INCIDENT_IMPACT_PRIORITY, impact) ?? null),
     tags: tags("statuspage", "incident", status, impact),
   };
 }

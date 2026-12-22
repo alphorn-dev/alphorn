@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  updateMany: vi.fn(),
   findMany: vi.fn(),
   updateManyAndReturn: vi.fn(),
   getQueue: vi.fn(),
+  findChannels: vi.fn(),
+  notifyFailure: vi.fn(),
   loggerChild: vi.fn(),
   loggerInfo: vi.fn(),
   loggerWarn: vi.fn(),
@@ -14,10 +15,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     delivery: {
-      updateMany: mocks.updateMany,
       findMany: mocks.findMany,
       updateManyAndReturn: mocks.updateManyAndReturn,
     },
+    channel: { findMany: mocks.findChannels },
   },
 }));
 
@@ -30,6 +31,8 @@ vi.mock("@/worker/deliver", () => ({
   MAX_DELIVERY_AGE_MS: 24 * 60 * 60 * 1000,
   MAX_RETRIES: 5,
 }));
+
+vi.mock("@/worker/failure-notifier", () => ({ notifyFailure: mocks.notifyFailure }));
 
 vi.mock("@/lib/logger", () => {
   const logger = {
@@ -47,9 +50,10 @@ describe("startSweep", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-04-08T12:00:00Z"));
-    mocks.updateMany.mockReset();
     mocks.findMany.mockReset();
-    mocks.updateManyAndReturn.mockReset();
+    mocks.updateManyAndReturn.mockReset().mockResolvedValue([]);
+    mocks.findChannels.mockReset().mockResolvedValue([]);
+    mocks.notifyFailure.mockReset();
     mocks.getQueue.mockReset();
     mocks.loggerInfo.mockReset();
     mocks.loggerWarn.mockReset();
@@ -79,13 +83,14 @@ describe("startSweep", () => {
 
   it("marks stale deliveries and re-enqueues orphaned ones it claimed", async () => {
     const insert = vi.fn().mockResolvedValue(undefined);
-    mocks.updateMany.mockResolvedValue({ count: 2 });
     mocks.findMany
       .mockResolvedValueOnce([{ id: "s1" }, { id: "s2" }]) // never picked up
       .mockResolvedValueOnce([{ id: "a" }, { id: "b" }]) // orphaned candidates
       .mockResolvedValue([]); // stuck PROCESSING, lost FAILED, expired
     // Another instance claimed "b" first: only "a" comes back.
-    mocks.updateManyAndReturn.mockResolvedValueOnce([row("a")]);
+    mocks.updateManyAndReturn
+      .mockResolvedValueOnce([{ channelId: "ch_s" }, { channelId: "ch_s" }])
+      .mockResolvedValueOnce([row("a")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
     const { startSweep } = await import("@/worker/sweep");
@@ -93,7 +98,7 @@ describe("startSweep", () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(mocks.updateMany).toHaveBeenCalledWith({
+    expect(mocks.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         status: "PENDING",
         attempts: 0,
@@ -105,6 +110,7 @@ describe("startSweep", () => {
         status: "STALE",
         lastError: "Delivery was never picked up by a worker",
       },
+      select: { channelId: true },
     });
     // Rows already attempted (resends, throttled retries) get the 2-minute pickup; fresh
     // rows may just be queued behind a backlog and wait for the 15-minute pace.
@@ -129,12 +135,11 @@ describe("startSweep", () => {
 
   it("recovers stuck PROCESSING deliveries and re-enqueues only recent ones with attempts left", async () => {
     const insert = vi.fn().mockResolvedValue(undefined);
-    mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany
       .mockResolvedValueOnce([]) // never picked up
       .mockResolvedValueOnce([]) // orphaned
       .mockResolvedValueOnce([{ id: "old" }, { id: "spent" }, { id: "new" }]) // stuck PROCESSING
-      .mockResolvedValue([]); // lost FAILED, expired
+      .mockResolvedValue([]); // lost FAILED, past the window, expired
     mocks.updateManyAndReturn.mockResolvedValueOnce([row("old", "2026-04-06T12:00:00Z"), row("spent", undefined, "slack", 5), row("new")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
@@ -158,12 +163,11 @@ describe("startSweep", () => {
     const { registerChannel } = await import("@/channels/registry");
     registerChannel({ type: "once-only", atMostOnce: true } as unknown as Parameters<typeof registerChannel>[0]);
     const insert = vi.fn().mockResolvedValue(undefined);
-    mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany
       .mockResolvedValueOnce([]) // never picked up
       .mockResolvedValueOnce([]) // orphaned
       .mockResolvedValueOnce([{ id: "agent" }, { id: "chat" }]) // stuck PROCESSING
-      .mockResolvedValue([]); // lost FAILED, expired
+      .mockResolvedValue([]); // lost FAILED, past the window, expired
     mocks.updateManyAndReturn.mockResolvedValueOnce([row("agent", undefined, "once-only"), row("chat")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
@@ -177,13 +181,12 @@ describe("startSweep", () => {
 
   it("re-enqueues lost FAILED deliveries within the retry window and holds them back", async () => {
     const insert = vi.fn().mockResolvedValue(undefined);
-    mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany
       .mockResolvedValueOnce([]) // never picked up
       .mockResolvedValueOnce([]) // orphaned
       .mockResolvedValueOnce([]) // stuck PROCESSING
       .mockResolvedValueOnce([{ id: "lost" }]) // lost FAILED
-      .mockResolvedValue([]); // expired
+      .mockResolvedValue([]); // past the window, expired
     mocks.updateManyAndReturn.mockResolvedValueOnce([row("lost")]);
     mocks.getQueue.mockResolvedValue({ insert });
 
@@ -211,7 +214,6 @@ describe("startSweep", () => {
   });
 
   it("enqueues nothing when another instance claimed every candidate", async () => {
-    mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany.mockResolvedValue([{ id: "a" }]);
     mocks.updateManyAndReturn.mockResolvedValue([]);
 
@@ -220,12 +222,11 @@ describe("startSweep", () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(mocks.updateManyAndReturn).toHaveBeenCalledTimes(3);
+    expect(mocks.updateManyAndReturn).toHaveBeenCalledTimes(6);
     expect(mocks.getQueue).not.toHaveBeenCalled();
   });
 
   it("expires undelivered STALE deliveries older than 24h exactly once", async () => {
-    mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany.mockImplementation(async ({ where }) => (where.OR?.[0].status === "STALE" ? [{ id: "x" }] : []));
 
     const { startSweep } = await import("@/worker/sweep");
@@ -234,7 +235,7 @@ describe("startSweep", () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     // the lastError guard keeps the update from rewriting the row every tick
-    expect(mocks.updateMany).toHaveBeenCalledWith({
+    expect(mocks.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         OR: [{ status: "STALE", lastError: { not: "Expired: undelivered after 24 hours" } }, { status: "PENDING" }],
         // the lower bound keeps it from rereading every expired row ever
@@ -242,19 +243,20 @@ describe("startSweep", () => {
         id: { in: ["x"] },
       },
       data: { status: "STALE", lastError: "Expired: undelivered after 24 hours" },
+      select: { channelId: true },
     });
   });
 
   it("marks a big backlog in batches", async () => {
     const batch = Array.from({ length: 500 }, (_, i) => ({ id: `d${i}` }));
-    mocks.updateMany.mockResolvedValue({ count: 500 });
+    mocks.updateManyAndReturn.mockResolvedValue(batch.map(() => ({ channelId: "ch" })));
     mocks.findMany.mockResolvedValueOnce(batch).mockResolvedValueOnce(batch).mockResolvedValue([]);
 
     const { startSweep } = await import("@/worker/sweep");
     startSweep();
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(mocks.updateMany).toHaveBeenCalledTimes(2);
+    expect(mocks.updateManyAndReturn).toHaveBeenCalledTimes(2);
     expect(mocks.loggerWarn).toHaveBeenCalledWith(expect.objectContaining({ count: 1000 }), "Marked stale deliveries");
   });
 
@@ -273,7 +275,6 @@ describe("startSweep", () => {
   });
 
   it("skips queue startup when there are no orphaned deliveries", async () => {
-    mocks.updateMany.mockResolvedValue({ count: 0 });
     mocks.findMany.mockResolvedValue([]);
 
     const { startSweep } = await import("@/worker/sweep");

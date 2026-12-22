@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Send, X } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
+import { unwrap } from "@/lib/action-result";
 import { PRIORITY_LABELS, PRIORITY_OPTIONS } from "@/lib/filter/labels";
 
 interface Webhook {
@@ -57,7 +58,7 @@ export function SendMessageDialog({
   function handleOpenChange(isOpen: boolean) {
     setOpen(isOpen);
     if (isOpen && !webhook) {
-      getWebhooksForSend().then(setWebhooks);
+      getWebhooksForSend().then(setWebhooks, (err) => showError(err, "Failed to load webhooks"));
     }
   }
 
@@ -89,11 +90,7 @@ export function SendMessageDialog({
     setSending(true);
     try {
       const prio = priority ? parseInt(priority, 10) : null;
-      const result = await sendTestMessage(webhookId, title, message, prio, tags);
-      if (!result.ok) {
-        toast.error(result.error);
-        return;
-      }
+      const { messageId } = unwrap(await sendTestMessage(webhookId, title, message, prio, tags));
       toast.success("Message sent");
       setOpen(false);
       setTitle("");
@@ -102,7 +99,7 @@ export function SendMessageDialog({
       setTagInput("");
       setTags([]);
       setWebhookId(webhook?.id ?? "");
-      router.push(`/messages/${result.messageId}`);
+      router.push(`/messages/${messageId}`);
     } catch (err) {
       showError(err, "Failed to send");
     } finally {
@@ -163,6 +160,7 @@ export function SendMessageDialog({
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Test notification"
                   required
+                  maxLength={200}
                   disabled={sending}
                 />
               </div>
@@ -173,6 +171,8 @@ export function SendMessageDialog({
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   placeholder="This is a test message from Alphorn"
+                  required
+                  maxLength={4000}
                   disabled={sending}
                 />
               </div>
@@ -185,6 +185,7 @@ export function SendMessageDialog({
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="">None</SelectItem>
                     {PRIORITY_OPTIONS.map((p) => (
                       <SelectItem key={p.value} value={String(p.value)}>
                         {p.value} - {p.label}
@@ -203,6 +204,7 @@ export function SendMessageDialog({
                     onKeyDown={handleTagKeyDown}
                     onBlur={addTag}
                     placeholder="Type a tag and press Enter"
+                    maxLength={50}
                     disabled={sending}
                   />
                 </div>

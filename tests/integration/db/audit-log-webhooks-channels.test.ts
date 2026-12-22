@@ -325,6 +325,7 @@ describe.each(table)("$name", (row) => {
     });
     expect(sent.severity).toBe(row.legacy?.severity);
     expect(JSON.stringify(sent)).not.toContain("metadata");
+    expect(entry.targetName).toBeTruthy();
   });
 
   it("writes no row when the permission check refuses", async () => {

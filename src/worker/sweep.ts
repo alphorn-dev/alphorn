@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { MAX_DELIVERY_AGE_MS, MAX_RETRIES } from "./deliver";
+import { notifyFailure } from "./failure-notifier";
 import { getChannel } from "@/channels/registry";
 import { logger as rootLogger } from "@/lib/logger";
 import { heartbeat } from "@/lib/heartbeat";
@@ -20,7 +21,7 @@ const PROCESSING_STUCK_MS = 600_000; // pg-boss job expiry is 300s (expireInSeco
 const STUCK_FAILED_AFTER_MS = 600_000; // 10 min - safely past pg-boss's 30s-with-backoff
                                        // retry cadence, so live retries are not disturbed
 
-const EXPIRED_ERROR = "Expired: undelivered after 24 hours";
+export const EXPIRED_ERROR = "Expired: undelivered after 24 hours";
 const REENQUEUED_NOTE = "Re-enqueued by sweep";
 
 const claimSelect = {
@@ -39,21 +40,33 @@ function findCandidates(where: Prisma.DeliveryWhereInput) {
 
 /**
  * Update all rows matching `where`, SWEEP_BATCH per statement, so a big backlog does not hold its
- * row locks in one long UPDATE. `data` must make the filter false, or this does not end.
+ * row locks in one long UPDATE. `data` must make the filter false, or this does not end. Returns
+ * the channel of each updated row: like in claimRows, only one instance gets it.
  */
 async function updateInBatches(where: Prisma.DeliveryWhereInput, data: Prisma.DeliveryUpdateManyMutationInput) {
-  let updated = 0;
+  const channelIds: string[] = [];
   let candidates;
   do {
     candidates = await findCandidates(where);
     if (candidates.length === 0) break;
-    const { count } = await prisma.delivery.updateMany({
+    const updated = await prisma.delivery.updateManyAndReturn({
       where: { ...where, id: { in: candidates.map((d) => d.id) } },
       data,
+      select: { channelId: true },
     });
-    updated += count;
+    channelIds.push(...updated.map((d) => d.channelId));
   } while (candidates.length === SWEEP_BATCH);
-  return updated;
+  return channelIds;
+}
+
+/** One alert per channel whose deliveries were given up in this sweep, since `since`. */
+async function notifyGivenUp(channelIds: string[], since: Date) {
+  // A disabled channel is no failure worth alerting on, same as in deliver.ts.
+  const channels = await prisma.channel.findMany({
+    where: { id: { in: [...new Set(channelIds)] }, enabled: true },
+    select: { id: true },
+  });
+  for (const { id } of channels) await notifyFailure(id, since);
 }
 
 /**
@@ -99,6 +112,7 @@ export function startSweep() {
       await reenqueueOrphanedDeliveries();
       await recoverStuckProcessing();
       await recoverLostFailedDeliveries();
+      await giveUpFailedDeliveries();
       await expireUndeliveredDeliveries();
       // Every worker instance pings: the monitor stays up while at least one worker runs.
       void heartbeat(process.env.HEARTBEAT_SWEEP_URL, "success");
@@ -125,7 +139,7 @@ export function startSweep() {
 async function markStaleDeliveries() {
   const staleThreshold = new Date(Date.now() - STALE_AFTER_MS);
 
-  const count = await updateInBatches(
+  const { length: count } = await updateInBatches(
     {
       status: "PENDING",
       attempts: 0,
@@ -189,6 +203,7 @@ async function recoverStuckProcessing() {
   const stuckThreshold = new Date(Date.now() - PROCESSING_STUCK_MS);
   const maxAgeThreshold = new Date(Date.now() - MAX_DELIVERY_AGE_MS);
 
+  const since = new Date();
   const stuck = await claimRows(
     { status: "PROCESSING", updatedAt: { lt: stuckThreshold } },
     { status: "FAILED", lastError: "Worker crashed or job expired mid-delivery" },
@@ -199,6 +214,9 @@ async function recoverStuckProcessing() {
     (d) => d.attempts < MAX_RETRIES && d.createdAt >= maxAgeThreshold && !getChannel(d.channel.type)?.atMostOnce,
   );
   if (retryable.length > 0) await enqueue(retryable);
+  // The ones past the window but with attempts left are given up by giveUpFailedDeliveries.
+  const exhausted = stuck.filter((d) => d.attempts >= MAX_RETRIES);
+  if (exhausted.length > 0) await notifyGivenUp(exhausted.map((d) => d.channelId), since);
 
   logger.warn({ count: stuck.length, reenqueued: retryable.length }, "Recovered stuck PROCESSING deliveries");
 }
@@ -236,6 +254,28 @@ async function recoverLostFailedDeliveries() {
 }
 
 /**
+ * FAILED rows with retries left whose 24 hours ran out (worker downtime, lost jobs): no retry ever
+ * comes, so exhaust their attempts, which marks them as failed for good, and alert.
+ */
+async function giveUpFailedDeliveries() {
+  const now = Date.now();
+  const since = new Date(now);
+  const channelIds = await updateInBatches(
+    {
+      status: "FAILED",
+      attempts: { lt: MAX_RETRIES },
+      updatedAt: { lt: new Date(now - STUCK_FAILED_AFTER_MS) },
+      createdAt: { gte: new Date(now - EXPIRE_LOOKBACK_MS), lt: new Date(now - MAX_DELIVERY_AGE_MS) },
+    },
+    { attempts: MAX_RETRIES },
+  );
+  if (channelIds.length === 0) return;
+
+  await notifyGivenUp(channelIds, since);
+  logger.warn({ count: channelIds.length }, "Gave up FAILED deliveries past the retry window");
+}
+
+/**
  * STALE deliveries older than 24 hours are past the retry window - record why,
  * once (the lastError guard keeps this from rewriting the same rows every
  * tick). They stay STALE; the worker's claim in ./deliver.ts never sends
@@ -244,8 +284,9 @@ async function recoverLostFailedDeliveries() {
  */
 async function expireUndeliveredDeliveries() {
   const maxAgeThreshold = new Date(Date.now() - MAX_DELIVERY_AGE_MS);
+  const since = new Date();
 
-  const count = await updateInBatches(
+  const channelIds = await updateInBatches(
     {
       OR: [{ status: "STALE", lastError: { not: EXPIRED_ERROR } }, { status: "PENDING" }],
       createdAt: { gte: new Date(Date.now() - EXPIRE_LOOKBACK_MS), lt: maxAgeThreshold },
@@ -253,7 +294,8 @@ async function expireUndeliveredDeliveries() {
     { status: "STALE", lastError: EXPIRED_ERROR },
   );
 
-  if (count > 0) {
-    logger.warn({ count }, "Expired undelivered deliveries");
+  if (channelIds.length > 0) {
+    await notifyGivenUp(channelIds, since);
+    logger.warn({ count: channelIds.length }, "Expired undelivered deliveries");
   }
 }

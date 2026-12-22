@@ -285,4 +285,22 @@ describe("gitlabSource", () => {
       gitlabSource.extract({ ref: 42, commits: "nope", after: null }, headers("Push Hook"))
     ).not.toThrow();
   });
+
+  it.each(["Issue Hook", "Confidential Issue Hook"])("formats an issue: %s", (event) => {
+    const url = "https://gitlab.example.com/example/api/-/issues/7";
+    const body = { user: alice, project, object_attributes: { iid: 7, title: "Leak", action: "open", url } };
+    expect(gitlabSource.extract(body, headers(event))).toMatchObject({
+      title: "[example/api] Issue #7 opened: Leak",
+      message: `alice opened issue #7\n${url}`,
+    });
+  });
+
+  it("formats a confidential note", () => {
+    const body = { user: alice, project, object_attributes: { noteable_type: "Issue", note: "Hi", action: "create" }, issue: { iid: 7, title: "Leak" } };
+    expect(gitlabSource.extract(body, headers("Confidential Note Hook"))).toMatchObject({
+      title: "[example/api] Comment created on issue #7: Leak",
+      message: "alice: Hi",
+      tags: ["gitlab", "confidential_note", "api"],
+    });
+  });
 });

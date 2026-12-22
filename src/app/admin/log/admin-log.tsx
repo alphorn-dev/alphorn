@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ADMIN_ACTIONS, type AdminActionName } from "@/lib/admin/admin-actions";
 import type { AdminLogFilters, getAdminLogPage } from "@/lib/admin/admin-log";
-import { formatDateTime } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { showError } from "@/lib/toast-error";
 import { loadAdminLog } from "./actions";
 
@@ -48,10 +48,9 @@ const columns = [
   col.accessor("createdAt", {
     header: "Time",
     size: 170,
-    // Server renders in UTC, the browser in its own timezone.
     cell: ({ getValue }) => (
-      <span className="whitespace-nowrap" suppressHydrationWarning>
-        {formatDateTime(getValue())}
+      <span className="whitespace-nowrap">
+        <LocalTime date={getValue()} />
       </span>
     ),
   }),

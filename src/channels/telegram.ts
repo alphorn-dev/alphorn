@@ -3,7 +3,7 @@ import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
 import { escapeHtml } from "./utils";
-import { truncate } from "./truncate";
+import { truncate, truncateEscaped } from "./truncate";
 import { meta } from "./telegram.meta";
 
 const TELEGRAM_MAX_LENGTH = 4096;
@@ -17,8 +17,8 @@ function buildText(title: string | null, message: string): string {
   const body = escapeHtml(message);
   const full = header + body;
   if (full.length <= TELEGRAM_MAX_LENGTH) return full;
-  // Drop an entity the cut split in half: Telegram rejects a dangling "&am".
-  return header + truncate(body, TELEGRAM_MAX_LENGTH - header.length).replace(/&[a-z]*…$/, "…");
+  // Telegram rejects a dangling "&am".
+  return header + truncateEscaped(body, TELEGRAM_MAX_LENGTH - header.length);
 }
 
 const configSchema = z.object({

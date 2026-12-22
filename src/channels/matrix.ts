@@ -2,7 +2,7 @@ import { z } from "zod";
 import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
-import { escapeHtml, escapeHtmlLines, joinUrl, refineNotAppHost } from "./utils";
+import { escapeHtml, escapeHtmlLines, idempotencyKey, joinUrl, refineNotAppHost } from "./utils";
 import { truncate } from "./truncate";
 import { traceHeaders } from "@/lib/webhook-loop/hops";
 import { meta } from "./matrix.meta";
@@ -22,7 +22,7 @@ registerChannel({
   configSchema,
   async send(config, notification, context) {
     const { homeserverUrl, accessToken, roomId } = config;
-    const txnId = crypto.randomUUID();
+    const txnId = idempotencyKey(context);
     const url = joinUrl(homeserverUrl, `_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${txnId}`);
     const res = await fetchWithTimeout(url, {
       method: "PUT",

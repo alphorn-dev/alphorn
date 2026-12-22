@@ -151,6 +151,18 @@ function github(event: string, body: Body): AutoResult {
       );
     }
 
+    case "check_run": {
+      const run = body.check_run;
+      const conclusion = str(run, "conclusion");
+      const state = conclusion || str(run, "status") || action;
+      const sha = str(run, "head_sha").slice(0, 7);
+      return result(
+        `Check "${str(run, "name")}" ${state.replace(/_/g, " ")}`,
+        lines(str(run, "output.title"), sha && `Commit ${sha}`, str(run, "html_url")),
+        ["failure", "timed_out"].includes(conclusion) ? 4 : null
+      );
+    }
+
     case "secret_scanning_alert": {
       const type = str(body, "alert.secret_type_display_name") || str(body, "alert.secret_type");
       const what =

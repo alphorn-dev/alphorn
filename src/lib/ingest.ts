@@ -28,6 +28,10 @@ const SUSPECT_NUMBER = /(?<!\d)\d{300}|[:,[]\s*-?[\d.]+[eE][+-]?\d{4}/;
 // parsed body is clean: a duplicate key's earlier value is dropped by JSON.parse.
 const SUSPECT_ESCAPE = /\\u0000|\\u[dD][89a-fA-F]/;
 
+// Nesting a dropped duplicate key can hide the same way; jsonb runs out of stack at some
+// thousand levels. Counts opening brackets only: a payload with many objects just costs a re-serialize.
+const MAX_RAW_BRACKETS = 1000;
+
 class UnstorableJsonError extends Error {}
 
 // Items of one JSON array body. Each becomes a message of its own and counts against the
@@ -171,10 +175,20 @@ export async function ingestWebhook({
   const declaredJson = contentType.includes("json");
   let bodies: Record<string, unknown>[] | null = null;
   let batch = false;
-  if (declaredJson || /^\s*[{[]/.test(rawBody)) {
+  // GitHub (content type "form") and older Slack senders post the JSON object in a form field.
+  let jsonText = rawBody;
+  let fromForm = false;
+  if (contentType.includes("x-www-form-urlencoded") && /(?:^|&)payload=/.test(rawBody)) {
+    const field = new URLSearchParams(rawBody).get("payload") ?? "";
+    if (/^\s*\{/.test(field)) {
+      jsonText = field;
+      fromForm = true;
+    }
+  }
+  if (declaredJson || /^\s*[{[]/.test(jsonText)) {
     let parsed: unknown;
     try {
-      parsed = rawBody ? JSON.parse(rawBody) : null;
+      parsed = jsonText ? JSON.parse(jsonText) : null;
     } catch {
       if (declaredJson) {
         logger.info({ webhookId: webhook.id, contentType }, "Invalid JSON body");
@@ -236,6 +250,8 @@ export async function ingestWebhook({
   req.headers.forEach((value, key) => {
     headers[key] = value;
   });
+  // The Forward channel sends the stored JSON object with these headers, not the form.
+  if (fromForm && bodies) headers["content-type"] = "application/json";
 
   type Extracted = { title: string | null; message: string; priority: number | null; tags: string[] };
   // Extraction and filters for every item run before anything is stored, so only the
@@ -285,13 +301,17 @@ export async function ingestWebhook({
       fallback: isSlackPayload(body) ? normalizeSlackPayload(body) : undefined,
     });
     // Reuse the raw request text for the jsonb insert instead of re-serializing
-    // the parsed object. Only safe when the payload is exactly JSON.parse(rawBody)
+    // the parsed object. Only safe when the payload is exactly JSON.parse(jsonText)
     // (a single plain object, not a batch item) that sanitizeParsedBody left
-    // untouched and that has no suspect number literals or escapes.
+    // untouched and that has no suspect number literals, escapes or nesting.
     const payloadJson =
-      batch || changed[i] || SUSPECT_NUMBER.test(rawBody) || SUSPECT_ESCAPE.test(rawBody)
+      batch ||
+      changed[i] ||
+      SUSPECT_NUMBER.test(jsonText) ||
+      SUSPECT_ESCAPE.test(jsonText) ||
+      jsonText.split(/[[{]/, MAX_RAW_BRACKETS + 1).length > MAX_RAW_BRACKETS
         ? JSON.stringify(body)
-        : rawBody;
+        : jsonText;
     items.push(await prepare(extracted, body, payloadJson));
   }
 

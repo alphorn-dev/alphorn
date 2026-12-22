@@ -87,7 +87,8 @@ function awsSns(body: Body): AutoResult {
 export const awsSnsSource: AutoSource = {
   id: "aws-sns",
   detect: (body, headers) =>
-    Boolean(headers["x-amz-sns-message-type"]) ||
+    // Raw message delivery: the body is what the user published, not an SNS envelope.
+    (Boolean(headers["x-amz-sns-message-type"]) && headers["x-amz-sns-rawdelivery"] !== "true") ||
     (SNS_TYPES.includes(str(body, "Type")) &&
       Boolean(str(body, "TopicArn")) &&
       Boolean(str(body, "MessageId"))),

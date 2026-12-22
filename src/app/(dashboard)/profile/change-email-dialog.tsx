@@ -50,9 +50,11 @@ export function ChangeEmailDialog({
       }
       const result = res.data;
       if (result.ok) {
-        toast.success(
-          `Verification email sent to ${newEmail}. Click the link to complete the change.`,
-        );
+        // The same answer whether or not the address has an account.
+        toast.success(`Check ${newEmail} for a verification link to complete the change.`, {
+          description: "No email? Check the spelling. An address that already has an account gets none.",
+          duration: 10_000,
+        });
         reset();
         onOpenChange(false);
         return;
@@ -60,9 +62,6 @@ export function ChangeEmailDialog({
       switch (result.reason) {
         case "invalid_password":
           setError("Incorrect password.");
-          break;
-        case "email_taken":
-          setError("An account with that email already exists.");
           break;
         case "same_email":
           setError("That's already your email.");

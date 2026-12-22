@@ -89,6 +89,19 @@ describe("standalone SSE server", () => {
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
+  it("reports a stream's connection count to callers with the internal secret only", async () => {
+    const url = `${base}/connections/counted`;
+    expect((await fetch(url)).status).toBe(401);
+    const count = async () =>
+      (await fetch(url, { headers: { Authorization: "Bearer test-secret" } })).json();
+    expect(await count()).toEqual({ count: 0 });
+
+    const controller = new AbortController();
+    await fetch(`${base}/stream/counted`, { signal: controller.signal });
+    expect(await count()).toEqual({ count: 1 });
+    controller.abort();
+  });
+
   it("disconnects a client that stops reading", async () => {
     const socket = await openStalled("stalled");
     await vi.waitFor(() => expect(getConnectionCount("stalled")).toBe(1));

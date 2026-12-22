@@ -86,4 +86,9 @@ describe("supabaseSource", () => {
       tags: ["supabase", "update"],
     });
   });
+
+  it("lists the column names, not the values, of a row without an id", () => {
+    const row = { type: "INSERT", table: "leads", schema: "public", record: { email: "alice@example.com", plan: "pro" }, old_record: null };
+    expect(supabaseSource.extract(row, {}).message).toBe("Columns: email, plan");
+  });
 });

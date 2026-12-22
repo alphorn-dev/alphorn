@@ -2,12 +2,12 @@
 
 import { headers } from "next/headers";
 import { auth } from "@/lib/auth";
-import { requireSession } from "@/lib/auth/server";
+import { openJoinedProject, requireSession } from "@/lib/auth/server";
 import { APIError } from "better-auth/api";
 import { idSchema } from "@/lib/schemas";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 
-export async function acceptInvitation(invitationId: string): Promise<ActionResult> {
+export async function acceptInvitation(invitationId: string): Promise<ActionResult<{ needs2FA: boolean }>> {
   return runAction(async () => {
     await requireSession();
 
@@ -24,11 +24,6 @@ export async function acceptInvitation(invitationId: string): Promise<ActionResu
     }
 
     const organizationId = result?.member?.organizationId;
-    if (organizationId) {
-      await auth.api.setActiveOrganization({
-        headers: await headers(),
-        body: { organizationId },
-      });
-    }
+    return { needs2FA: !!organizationId && !(await openJoinedProject(organizationId)) };
   });
 }

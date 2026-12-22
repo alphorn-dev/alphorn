@@ -21,7 +21,7 @@ registerChannel({
   configSchema,
   async send(config, notification) {
     const { apiKey, from, fromName, to } = config;
-    const toAddresses = to.split(",").map((e) => ({ email: e.trim() }));
+    const toAddresses = to.split(",").map((e) => e.trim()).filter(Boolean).map((email) => ({ email }));
     const res = await fetchWithTimeout("https://api.sendgrid.com/v3/mail/send", {
       method: "POST",
       headers: {

@@ -20,20 +20,20 @@ export default async function DashboardPage() {
   const [stats, role] = await Promise.all([getDashboardStats(), getMemberRole()]);
   const isAdminOrOwner = role === "owner" || role === "admin";
 
-  // Each card opens the message list filtered to what it counts.
+  // Each card opens the messages behind it; all but the first count deliveries, one per channel.
   const cards = [
-    { label: "Messages", value: stats.totalMessages, href: `/messages?from=${stats.from}`, icon: Mail, color: "", iconColor: "text-muted-foreground" },
-    { label: "Delivered", value: stats.deliveredCount, href: `/messages?status=DELIVERED&from=${stats.from}`, icon: CheckCircle2, color: "text-success", iconColor: "text-success" },
-    { label: "Failed", value: stats.failedCount, href: `/messages?status=FAILED&from=${stats.from}`, icon: XCircle, color: "text-destructive", iconColor: "text-destructive" },
-    { label: "Stale", value: stats.staleCount, href: `/messages?status=STALE&from=${stats.from}`, icon: AlertTriangle, color: "text-warning", iconColor: "text-warning" },
-    { label: "Pending", value: stats.pendingCount, href: `/messages?status=PENDING,PROCESSING&from=${stats.from}`, icon: Clock, color: "text-info", iconColor: "text-info" },
+    { label: "Messages", value: stats.totalMessages, href: `/messages?from=${stats.from}`, unit: "received", icon: Mail, color: "", iconColor: "text-muted-foreground" },
+    { label: "Delivered", value: stats.deliveredCount, href: `/messages?status=DELIVERED&from=${stats.from}`, unit: "deliveries", icon: CheckCircle2, color: "text-success", iconColor: "text-success" },
+    { label: "Failed", value: stats.failedCount, href: `/messages?status=FAILED&from=${stats.from}`, unit: "deliveries", icon: XCircle, color: "text-destructive", iconColor: "text-destructive" },
+    { label: "Stale", value: stats.staleCount, href: `/messages?status=STALE&from=${stats.from}`, unit: "deliveries", icon: AlertTriangle, color: "text-warning", iconColor: "text-warning" },
+    { label: "Pending", value: stats.pendingCount, href: `/messages?status=PENDING,PROCESSING&from=${stats.from}`, unit: "deliveries", icon: Clock, color: "text-info", iconColor: "text-info" },
   ];
 
   const steps = [
     { label: "Create a webhook", description: "The URL your services send notifications to.", href: "/webhooks/new", done: stats.setup.hasWebhook },
     { label: "Add a channel", description: "Where notifications go: Slack, email, Telegram, ...", href: "/channels/new", done: stats.setup.hasChannel },
     { label: "Link a channel to a webhook", description: "Open a webhook and add channels under Output Channels.", href: "/webhooks", done: stats.setup.hasLinkedChannel },
-    { label: "Send your first message", description: "Use the Send test button on a webhook, or call its URL.", href: "/webhooks", done: stats.recentMessages.length > 0 },
+    { label: "Send your first message", description: "Use the Send test button on a webhook, or call its URL.", href: "/webhooks", done: stats.setup.hasMessage },
   ];
   const showSetup = isAdminOrOwner && steps.some((s) => !s.done);
 
@@ -90,6 +90,7 @@ export default async function DashboardPage() {
               </CardHeader>
               <CardContent>
                 <p className={cn("text-3xl font-bold tabular-nums", card.color)}>{card.value}</p>
+                <p className="text-xs text-muted-foreground">{card.unit}</p>
               </CardContent>
             </Card>
           </Link>

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { DataTable, dataTableColumns } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 
 interface Row {
   id: string;
@@ -35,7 +35,7 @@ const columns = [
   col.accessor("createdAt", {
     header: "Created",
     // Server renders in UTC, the browser in its own timezone.
-    cell: ({ getValue }) => <span suppressHydrationWarning>{formatDate(getValue())}</span>,
+    cell: ({ getValue }) => <LocalTime date={getValue()} dateOnly />,
   }),
 ];
 

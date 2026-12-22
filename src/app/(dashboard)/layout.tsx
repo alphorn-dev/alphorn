@@ -9,6 +9,7 @@ import { isInstanceAdmin } from "@/lib/auth/instance-admin";
 import { prisma } from "@/lib/db";
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
+import { ProjectsLocked } from "./projects-locked";
 import { Separator } from "@/components/ui/separator";
 import { BreadcrumbProvider, Breadcrumbs } from "@/components/breadcrumbs";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -37,7 +38,7 @@ export default async function DashboardLayout({
 
   // getSession auto-selects an accessible org. If none could be selected and
   // the user has no memberships at all, send them to project creation.
-  // If they have memberships but all require 2FA they don't have, pages handle it.
+  // If they have memberships but all require 2FA they don't have, ProjectsLocked says so.
   if (!session.session.activeOrganizationId && memberships.length === 0) {
     redirect("/new-project");
   }
@@ -62,7 +63,13 @@ export default async function DashboardLayout({
           </div>
         </header>
         <main className="flex-1 p-6">
-          <div className="mx-auto max-w-6xl">{children}</div>
+          <div className="mx-auto max-w-6xl">
+            {!session.session.activeOrganizationId && lockedOrgIds.length > 0 ? (
+              <ProjectsLocked>{children}</ProjectsLocked>
+            ) : (
+              children
+            )}
+          </div>
         </main>
         </BreadcrumbProvider>
       </SidebarInset>

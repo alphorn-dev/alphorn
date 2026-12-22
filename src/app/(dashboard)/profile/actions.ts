@@ -10,6 +10,9 @@ import { APIError } from "better-auth/api";
 import { hasLiveSubscription } from "@/lib/billing/subscription";
 import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
 import { recordAudit } from "@/lib/audit";
+import { isMailerConfigured } from "@/lib/email/mailer";
+import { errorLogFields } from "@/channels/errors";
+import { logger } from "@/lib/logger";
 import { requestContext, security } from "@/lib/security";
 import {
   validateEmailChangeRequest,
@@ -55,6 +58,8 @@ export async function requestEmailChange(
       throw err;
     }
 
+    if (!isMailerConfigured()) throw new UserError("Email change is unavailable on this instance.");
+
     const validation = await validateEmailChangeRequest(
       session.user.id,
       session.user.email,
@@ -66,16 +71,14 @@ export async function requestEmailChange(
       return validation;
     }
 
-    try {
-      await auth.api.changeEmail({
-        headers: await headers(),
-        body: { newEmail: newEmail.trim().toLowerCase() },
-      });
-    } catch (err) {
-      // e.g. email change is disabled because SMTP is not configured
-      if (err instanceof APIError && err.statusCode < 500 && err.message) throw new UserError(err.message);
-      throw err;
-    }
+    // Better Auth sends no mail to an address that already has an account, and says nothing. Not
+    // awaited, or the time the mail takes would tell; a failed mail is logged where it is sent.
+    void auth.api
+      .changeEmail({ headers: await headers(), body: { newEmail: newEmail.trim().toLowerCase() } })
+      .catch((err) =>
+        // Not the message: SMTP rejections usually quote the recipient address.
+        logger.info({ component: "auth", userId: session.user.id, ...errorLogFields(err) }, "Email change request failed"),
+      );
 
     return { ok: true };
   });

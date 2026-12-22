@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import { prisma } from "@/lib/db";
 import { requireSession, requireOrgSession, requireAdminOrOwner } from "@/lib/auth/server";
 import { recordAudit } from "@/lib/audit";
-import { getOrgLimits } from "@/lib/billing/subscription";
 import { withinWebhookLimit } from "@/lib/webhook-limit";
 import { GITHUB_EVENT_IDS } from "@/lib/github/events";
 import {
@@ -22,6 +21,7 @@ import { descriptionSchema, idSchema, resourceNameSchema } from "@/lib/schemas";
 import { EXTRACT_MODES, type ExtractMode } from "@/lib/webhook-extract/mode";
 import { SOURCE_IDS } from "@/lib/webhook-extract/sources/meta";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
+import type { Prisma } from "@/generated/prisma/client";
 
 const templateStringSchema = z
   .string()
@@ -273,22 +273,6 @@ export async function updateWebhook(
     });
     if (!existing) throw new UserError("Webhook not found");
 
-    // Re-enabling must respect the plan limit enforcePlanLimits applies on
-    // downgrade (counted over enabled rows, unlike creation).
-    if (input.enabled && !existing.enabled) {
-      const limits = await getOrgLimits(orgId);
-      if (limits?.webhooks !== null && limits?.webhooks !== undefined) {
-        const enabledCount = await prisma.webhook.count({
-          where: { organizationId: orgId, enabled: true, deletedAt: null },
-        });
-        if (enabledCount >= limits.webhooks) {
-          throw new UserError(
-            `Webhook limit reached (${limits.webhooks} enabled). Upgrade your plan or disable another webhook.`,
-          );
-        }
-      }
-    }
-
     const filters = input.channelFilters ?? {};
     await assertChannelsBelongToOrg(input.channelIds, orgId);
 
@@ -310,11 +294,11 @@ export async function updateWebhook(
     const enabledByChannel = new Map(links.map((l) => [l.channelId, l.enabled]));
     const linkChange = linkChanges(links, input.channelIds, filters);
 
-    await prisma.$transaction([
-      prisma.webhookChannel.deleteMany({
+    const save = async (tx: Prisma.TransactionClient) => {
+      await tx.webhookChannel.deleteMany({
         where: { webhookId: existing.id, webhook: { organizationId: orgId } },
-      }),
-      prisma.webhook.update({
+      });
+      await tx.webhook.update({
         where: { id: existing.id },
         data: {
           name: input.name,
@@ -335,8 +319,11 @@ export async function updateWebhook(
             })),
           },
         },
-      }),
-    ]);
+      });
+    };
+    // Re-enabling must respect the plan limit.
+    if (input.enabled && !existing.enabled) await withinWebhookLimit(orgId, save, existing.id);
+    else await prisma.$transaction(save);
 
     // Field names only: template texts and filters are not stored in the log.
     const changed = [
@@ -584,7 +571,10 @@ export async function updateGithubEvents(
     const parsed = z.array(z.enum(GITHUB_EVENT_IDS)).max(GITHUB_EVENT_IDS.length).parse(events);
 
     const where = { webhookId: id, organizationId: orgId };
-    const link = await prisma.githubInstallation.findFirst({ where, select: { events: true } });
+    const link = await prisma.githubInstallation.findFirst({
+      where,
+      select: { events: true, webhook: { select: { name: true } } },
+    });
     if (!link) throw new UserError("GitHub connection not found");
     const selected = Array.from(new Set(parsed));
     if (isDeepStrictEqual([...link.events].sort(), [...selected].sort())) return;
@@ -594,7 +584,7 @@ export async function updateGithubEvents(
       orgId,
       actor: { type: "user", userId: session.user.id },
       action: "webhook.github_events.update",
-      target: { type: "webhook", id },
+      target: { type: "webhook", id, name: link.webhook.name },
       metadata: { events: selected },
     });
     revalidatePath(`/webhooks/${id}`);

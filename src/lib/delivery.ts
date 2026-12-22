@@ -1,4 +1,5 @@
 import { prisma } from "./db";
+import { logger } from "./logger";
 import { getQueue, DELIVERY_QUEUE } from "./queue";
 
 export interface PersistMessageInput {
@@ -25,6 +26,8 @@ export async function persistMessageAndEnqueueDeliveries(
 
   // Warm the queue client while we write so its start-up overlaps with the DB.
   const queuePromise = channelIds.length > 0 ? getQueue() : null;
+  // Awaited below; failing while the insert still runs must not be an unhandled rejection.
+  queuePromise?.catch(() => {});
 
   // NULL for text bodies: the worker treats any stored payload (even {}) as
   // JSON, so the Forward channel would send "{}" instead of the message text.
@@ -73,17 +76,26 @@ export async function persistMessageAndEnqueueDeliveries(
   const { messageId, deliveries } = rows[0];
 
   if (queuePromise && deliveries.length > 0) {
-    const queue = await queuePromise;
-    await queue.insert(
-      DELIVERY_QUEUE,
-      deliveries.map(({ id, channelId }) => ({
-        data: {
-          deliveryId: id,
-          ...(trace !== undefined ? { trace } : {}),
-        },
-        group: { id: channelId }, // limits the worker slots per channel, see src/worker/index.ts
-      })),
-    );
+    // The message is stored: an error here would make the sender retry and store it twice.
+    // The worker's sweep enqueues rows that never got a job (src/worker/sweep.ts).
+    try {
+      const queue = await queuePromise;
+      await queue.insert(
+        DELIVERY_QUEUE,
+        deliveries.map(({ id, channelId }) => ({
+          data: {
+            deliveryId: id,
+            ...(trace !== undefined ? { trace } : {}),
+          },
+          group: { id: channelId }, // limits the worker slots per channel, see src/worker/index.ts
+        })),
+      );
+    } catch (err) {
+      logger.error(
+        { err, component: "delivery", messageId, deliveryCount: deliveries.length },
+        "Could not enqueue deliveries, left to the sweep",
+      );
+    }
   }
 
   return { messageId };

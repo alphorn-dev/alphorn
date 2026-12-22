@@ -32,13 +32,22 @@ import { MAX_DELIVERY_AGE_MS } from "./retry-window";
 
 // A reserved slot stays valid this long past its time. A job that comes later (worker downtime,
 // backlog) reserves a new one, so overdue jobs do not all go out at once.
-const SLOT_GRACE_MS = 60_000;
+export const SLOT_GRACE_MS = 60_000;
 
 // Shortest wait after a 429, doubled with every further 429 of the same delivery up to the maximum.
 // A longer Retry-After wins.
 const RATE_LIMITED_DELAY_MS = 1_000;
 const RATE_LIMITED_DELAY_NO_HEADER_MS = 30_000;
 const RATE_LIMITED_MAX_DELAY_MS = 15 * 60_000;
+
+/** How long to wait after a 429, given how many came before it. */
+export function rateLimitedDelayMs(rateLimited: number, retryAfterMs: number | undefined): number {
+  const minDelay = retryAfterMs === undefined ? RATE_LIMITED_DELAY_NO_HEADER_MS : RATE_LIMITED_DELAY_MS;
+  return Math.max(retryAfterMs ?? 0, Math.min(minDelay * 2 ** rateLimited, RATE_LIMITED_MAX_DELAY_MS));
+}
+
+/** lastError of a delivery dropped because its channel was switched off: not worth an alert. */
+export const CHANNEL_DISABLED_ERROR = "Channel disabled";
 
 /** The sanitized error thrown to pg-boss for a retry: handleDelivery has already logged it. */
 export class DeliveryRetryError extends Error {}
@@ -126,8 +135,6 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
     where: { id: data.deliveryId },
     include: {
       channel: true,
-      // Without the content (payload up to 1 MB): a throttled delivery does not need it.
-      message: { select: { title: true, webhook: { select: { name: true } } } },
     },
   });
 
@@ -140,7 +147,7 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
     channelId: delivery.channelId,
     channelType: delivery.channel.type,
     messageId: delivery.messageId,
-    attempt: delivery.attempts + 1,
+    attempt: delivery.attempts, // the claim above already counted this one
   });
 
   jobLogger.debug({ channelName: delivery.channel.name }, "Delivery processing");
@@ -150,7 +157,7 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
   if (!delivery.channel.enabled || delivery.channel.deletedAt) {
     await prisma.delivery.update({
       where: { id: delivery.id },
-      data: { status: "FAILED", attempts: MAX_RETRIES, lastError: "Channel disabled" },
+      data: { status: "FAILED", attempts: MAX_RETRIES, lastError: CHANNEL_DISABLED_ERROR },
     });
     jobLogger.info("Channel disabled, delivery dropped");
     return;
@@ -162,7 +169,7 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
       where: { id: delivery.id },
       data: { status: "FAILED", attempts: MAX_RETRIES, lastError },
     });
-    await notifyFailure({ ...delivery, ...updated });
+    await notifyFailure(delivery.channelId, updated.updatedAt);
   };
 
   const deadline = delivery.createdAt.getTime() + MAX_DELIVERY_AGE_MS;
@@ -265,8 +272,7 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
     const { status, retryAfterMs } = (err ?? {}) as { status?: unknown; retryAfterMs?: number };
     if (status === 429 && !permanent && !handler.atMostOnce) {
       const rateLimited = data.rateLimited ?? 0;
-      const minDelay = retryAfterMs === undefined ? RATE_LIMITED_DELAY_NO_HEADER_MS : RATE_LIMITED_DELAY_MS;
-      const delayMs = Math.max(retryAfterMs ?? 0, Math.min(minDelay * 2 ** rateLimited, RATE_LIMITED_MAX_DELAY_MS));
+      const delayMs = rateLimitedDelayMs(rateLimited, retryAfterMs);
       const at = Date.now() + delayMs;
       if (at < deadline) {
         await reschedule(
@@ -300,13 +306,13 @@ export async function handleDelivery(data: DeliveryJobData): Promise<void> {
 
     if (permanent) {
       jobLogger[external ? "info" : "error"]({ ...errorLogFields(err), ...(!external && { err }), attempts: updated.attempts }, "Delivery permanently failed (non-retryable)");
-      await notifyFailure({ ...delivery, ...updated });
+      await notifyFailure(delivery.channelId, updated.updatedAt);
       return;
     }
 
     if (updated.attempts >= MAX_RETRIES) {
       jobLogger[external ? "info" : "error"]({ ...errorLogFields(err), ...(!external && { err }), attempts: updated.attempts, maxRetries: MAX_RETRIES }, "Delivery permanently failed");
-      await notifyFailure({ ...delivery, ...updated });
+      await notifyFailure(delivery.channelId, updated.updatedAt);
     } else {
       jobLogger[external ? "info" : "warn"]({ ...errorLogFields(err), ...(!external && { err }), attempts: updated.attempts }, "Delivery failed, will retry");
       // pg-boss records the thrown error on its OTel span: the provider's response stays in

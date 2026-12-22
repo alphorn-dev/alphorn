@@ -2,6 +2,7 @@ import { pickForwardHeaders } from "@/lib/forward-headers";
 import { resolveTemplate } from "./template";
 import { clampPriority, extractHeuristic } from "./heuristic";
 import { extractAuto } from "./auto";
+import { cut } from "./sources/util";
 import type { ExtractMode } from "./mode";
 
 interface WebhookTemplates {
@@ -36,17 +37,33 @@ const JSON_FALLBACK_INDENT = 2;
 // Channels reject an empty text and print the title next to the message, so repeating the title
 // here would show it twice.
 const NO_DETAILS = "No further details.";
+// Neither a text nor a title, for example a heartbeat ping with an empty body.
+const EMPTY_MESSAGE = "Empty message received.";
+
+/**
+ * Header values arrive as one character per byte (latin1). Senders write UTF-8, so
+ * "Prüfung" would read "PrÃ¼fung". A value that is not valid UTF-8 is kept as is.
+ */
+function decodeHeader(value: string): string {
+  if (!/[\x80-\xff]/.test(value) || /[^\x00-\xff]/.test(value)) return value;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value, "latin1"));
+  } catch {
+    return value;
+  }
+}
 
 function buildContext(
   body: Record<string, unknown>,
   headers: Record<string, string>
 ): Record<string, unknown> {
   // `$headers` is a reserved key: the `$` prefix is not valid in template
-  // placeholders ([a-zA-Z0-9_.] only), but `body` fields are spread first so
+  // placeholders (only a leading `$headers` is), but `body` fields are spread first so
   // a literal `$headers` key in the body would still be shadowed here. Using
   // a reserved key makes the collision intentional rather than accidental.
   // Same picker as the Forward channel: no credentials, session or infra headers.
-  return { ...body, $headers: pickForwardHeaders(headers) };
+  const picked = Object.entries(pickForwardHeaders(headers));
+  return { ...body, $headers: Object.fromEntries(picked.map(([k, v]) => [k, decodeHeader(v)])) };
 }
 
 function resolveOrEmpty(
@@ -71,7 +88,7 @@ export function normalizeTags(tags: readonly string[]): string[] {
   const out = new Set<string>();
   for (const raw of tags) {
     if (out.size === MAX_TAGS) break;
-    const tag = raw.trim().slice(0, MAX_TAG_LENGTH).trimEnd();
+    const tag = cut(raw.trim(), MAX_TAG_LENGTH).trimEnd();
     if (tag) out.add(tag);
   }
   return [...out];
@@ -79,10 +96,6 @@ export function normalizeTags(tags: readonly string[]): string[] {
 
 function parsePriority(value: string): number | null {
   return clampPriority(Number(value));
-}
-
-function truncate(value: string, max: number): string {
-  return value.length > max ? value.slice(0, max) : value;
 }
 
 const NO_TEMPLATES: WebhookTemplates = {
@@ -103,9 +116,12 @@ function stringifyBody(body: Record<string, unknown>): string {
 }
 
 function finalize(result: ExtractResult): ExtractResult {
+  const title = result.title ? cut(result.title, TITLE_MAX) : null;
+  const message = cut(result.message, MESSAGE_MAX);
   return {
-    title: result.title ? truncate(result.title, TITLE_MAX) : null,
-    message: truncate(result.message, MESSAGE_MAX),
+    title,
+    // Most channels refuse a blank text, so the delivery would fail for good.
+    message: message.trim() ? message : title ? NO_DETAILS : EMPTY_MESSAGE,
     priority: result.priority,
     tags: normalizeTags(result.tags),
   };
@@ -116,8 +132,8 @@ export function extractFromPayload(input: ExtractInput): ExtractResult {
 
   if (mode === "auto") {
     const auto = extractAuto(body, headers, input.source);
-    // Never the payload: a formatter leaves out personal data on purpose.
-    if (auto) return finalize({ ...auto, message: auto.message.trim() ? auto.message : NO_DETAILS });
+    // An empty message is never replaced by the payload: a formatter leaves out personal data on purpose.
+    if (auto) return finalize(auto);
   }
 
   const templates = mode === "template" ? input.templates : NO_TEMPLATES;
@@ -153,16 +169,11 @@ export function extractFromText(
   rawBody: string,
   headers: { get(name: string): string | null }
 ): ExtractResult {
-  const title = headers.get("x-title") || null;
+  const title = decodeHeader(headers.get("x-title") ?? "") || null;
   const priorityHeader = headers.get("x-priority");
   const priority = priorityHeader ? clampPriority(parseInt(priorityHeader, 10)) : null;
   const tagsHeader = headers.get("x-tags");
-  const tags = tagsHeader ? normalizeTags(parseTags(tagsHeader)) : [];
+  const tags = tagsHeader ? parseTags(decodeHeader(tagsHeader)) : [];
 
-  return {
-    title: title ? truncate(title, TITLE_MAX) : null,
-    message: truncate(rawBody, MESSAGE_MAX),
-    priority,
-    tags,
-  };
+  return finalize({ title, message: rawBody, priority, tags });
 }

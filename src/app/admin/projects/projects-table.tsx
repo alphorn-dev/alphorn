@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { DataTable, dataTableColumns } from "@/components/data-table";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 
 interface Row {
   id: string;
@@ -31,7 +31,7 @@ export function ProjectsTable({ rows, showPlan }: { rows: Row[]; showPlan: boole
     col.accessor("createdAt", {
       header: "Created",
       // Server renders in UTC, the browser in its own timezone.
-      cell: ({ getValue }) => <span suppressHydrationWarning>{formatDate(getValue())}</span>,
+      cell: ({ getValue }) => <LocalTime date={getValue()} dateOnly />,
     }),
   ];
 

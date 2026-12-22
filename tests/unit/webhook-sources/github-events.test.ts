@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { githubSource } from "@/lib/webhook-extract/sources/github";
 import { extractAuto } from "@/lib/webhook-extract/auto";
 
 const repo = { repository: { full_name: "acme/shop", name: "shop" }, sender: { login: "alice" } };
@@ -72,5 +73,30 @@ describe("GitHub security and deployment events", () => {
     });
     expect(r.title).toBe("[acme/shop] Discussion #5 created: Roadmap");
     expect(r.tags).toEqual(["github", "discussion", "shop"]);
+  });
+});
+
+describe("check_run", () => {
+  it("shows the name and conclusion, with priority 4 for a failure", () => {
+    const run = (conclusion: string | null) => ({
+      action: conclusion ? "completed" : "created",
+      repository: { full_name: "acme/api", name: "api" },
+      check_run: {
+        name: "lint",
+        status: conclusion ? "completed" : "in_progress",
+        conclusion,
+        head_sha: "abc1234def5678",
+        html_url: "https://github.com/acme/api/runs/1",
+        output: { title: "3 errors" },
+      },
+    });
+    const headers = { "x-github-event": "check_run" };
+    expect(githubSource.extract(run("failure"), headers)).toMatchObject({
+      title: '[acme/api] Check "lint" failure',
+      message: "3 errors\nCommit abc1234\nhttps://github.com/acme/api/runs/1",
+      priority: 4,
+    });
+    expect(githubSource.extract(run("success"), headers).priority).toBeNull();
+    expect(githubSource.extract(run(null), headers).title).toBe('[acme/api] Check "lint" in progress');
   });
 });

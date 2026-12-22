@@ -73,9 +73,11 @@ function shopify(body: Body, headers: Record<string, string>): AutoResult {
   if (resource === "orders") return order(body, action, shop, topic);
   if (resource === "refunds") return refund(body, shop, topic);
 
+  const id = str(body, "admin_graphql_api_id");
   return {
     title: `Shopify: ${topic.replace("/", " ")}`,
-    message: lines(str(body, "title") || str(body, "name")),
+    // Customers and others without a title: only the id, their other fields are contact data.
+    message: str(body, "title") || str(body, "name") || (id ? `ID: ${id}` : ""),
     priority: null,
     tags: tags("shopify", topic, shop),
   };

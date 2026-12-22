@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   },
   authApi: { changeEmail: vi.fn(), verifyPassword: vi.fn() },
   validate: vi.fn(),
+  mailer: { configured: true },
 }));
 
 vi.mock("@/lib/db", () => ({ prisma: mocks.prisma }));
@@ -30,16 +31,19 @@ vi.mock("@/lib/security", () => ({
   security: { rateLimited: vi.fn(), loginFailed: vi.fn() },
 }));
 vi.mock("@/app/(dashboard)/profile/email-change-validation", () => ({ validateEmailChangeRequest: mocks.validate }));
+vi.mock("@/lib/email/mailer", () => ({ isMailerConfigured: () => mocks.mailer.configured }));
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers()) }));
 
-import { APIError } from "better-auth/api";
 import {
   confirmPasswordForPasskey,
   deleteAccount,
   requestEmailChange,
 } from "@/app/(dashboard)/profile/actions";
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.mailer.configured = true;
+});
 
 describe("profile actions", () => {
   it("reject non-string arguments before any auth or database call", async () => {
@@ -64,14 +68,21 @@ describe("profile actions", () => {
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it("requestEmailChange returns a Better Auth rejection", async () => {
-    mocks.validate.mockResolvedValue({ ok: true });
-    mocks.authApi.changeEmail.mockRejectedValueOnce(
-      new APIError("BAD_REQUEST", { message: "Change email is disabled" }),
-    );
+  it("requestEmailChange is refused without a mail server", async () => {
+    mocks.mailer.configured = false;
     expect(await requestEmailChange("pw", "new@example.com")).toEqual({
       ok: false,
-      error: "Change email is disabled",
+      error: "Email change is unavailable on this instance.",
     });
+    expect(mocks.authApi.changeEmail).not.toHaveBeenCalled();
+  });
+
+  // Only an address without an account gets a mail, so neither its duration nor its failure may show.
+  it("requestEmailChange answers before the mail is sent, and the same when that fails", async () => {
+    mocks.validate.mockResolvedValue({ ok: true });
+    mocks.authApi.changeEmail.mockReturnValueOnce(new Promise(() => {}));
+    expect(await requestEmailChange("pw", "new@example.com")).toEqual({ ok: true, data: { ok: true } });
+    mocks.authApi.changeEmail.mockRejectedValueOnce(new Error("550 mailbox unavailable"));
+    expect(await requestEmailChange("pw", "new@example.com")).toEqual({ ok: true, data: { ok: true } });
   });
 });

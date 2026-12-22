@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AUDIT_ACTIONS, actorLabel, type AuditAction } from "@/lib/audit-catalog";
-import { formatDateTime } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { showError } from "@/lib/toast-error";
 import { getAuditLogPage } from "./audit-actions";
 import { getMembers } from "./members-actions";
@@ -70,7 +70,7 @@ const columns = [
     header: "Time",
     size: 170,
     cell: ({ getValue }) => (
-      <span className="whitespace-nowrap">{formatDateTime(getValue())}</span>
+      <span className="whitespace-nowrap"><LocalTime date={getValue()} /></span>
     ),
   }),
   col.accessor((r) => actorLabel(r), {

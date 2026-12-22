@@ -100,6 +100,7 @@ export default async function WebhookDetailPage({
             apiKeyPrefix={webhook.apiKeyPrefix}
             endpointUrl={endpointUrl}
             requireAuth={webhook.requireAuth}
+            isAdminOrOwner={isAdminOrOwner}
           />
         )}
 

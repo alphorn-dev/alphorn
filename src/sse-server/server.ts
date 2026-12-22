@@ -7,6 +7,7 @@ import {
   addConnection,
   removeConnection,
   publish,
+  getConnectionCount,
 } from "../lib/sse/connection-registry";
 import { formatSseComment, formatSseEvent } from "../lib/sse/format";
 import { getMaxBufferedBytes, getPublishBodyLimit } from "../lib/sse/limits";
@@ -123,6 +124,19 @@ export function createSseServer(internalSecret: string): Server {
         logger.info({ channelId: channel.id }, "SSE client disconnected");
       });
 
+      return;
+    }
+
+    // GET /connections/[publicId] - internal endpoint for the dashboard
+    const connectionsMatch = url.pathname.match(/^\/connections\/([^/]+)$/);
+    if (connectionsMatch && req.method === "GET") {
+      if (!verifyAuth(req.headers.authorization)) {
+        res.writeHead(401);
+        res.end("Unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ count: getConnectionCount(decodeURIComponent(connectionsMatch[1])) }));
       return;
     }
 

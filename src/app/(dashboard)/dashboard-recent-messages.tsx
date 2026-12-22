@@ -18,7 +18,7 @@ interface RecentMessage {
   deliveries: {
     id: string;
     status: string;
-    channel: { id: string; name: string; type: string };
+    channel: { id: string; name: string; type: string; deletedAt: Date | null };
   }[];
 }
 

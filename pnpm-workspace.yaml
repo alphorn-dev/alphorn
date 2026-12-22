@@ -9,3 +9,8 @@ allowBuilds:
   unrs-resolver: false
 minimumReleaseAgeExclude:
   - '@pulseward/security'
+# `pnpm audit` in CI fails on high advisories. Accepted, remove once Prisma and Better Auth update:
+auditConfig:
+  ignoreGhsas:
+    - GHSA-7589-6fvf-x4pw # effect: only in the Prisma CLI's own config loading, no foreign input
+    - GHSA-f763-mv98-7rv9 # mysql2: never loaded, Alphorn only uses PostgreSQL

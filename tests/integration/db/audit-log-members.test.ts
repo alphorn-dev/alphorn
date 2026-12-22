@@ -481,7 +481,7 @@ describe("server actions write exactly one row", () => {
     const { token } = await prisma.inviteLink.findFirstOrThrow({ where: { organizationId: orgId } });
     const joiner = await signUp();
     state.headers = joiner.headers;
-    const row = await oneRow(orgId, async () => expect(await acceptInviteLink(token)).toEqual({ ok: true }));
+    const row = await oneRow(orgId, async () => expect(await acceptInviteLink(token)).toEqual({ ok: true, data: { needs2FA: false } }));
     expect(row).toMatchObject({
       actorUserId: joiner.userId,
       action: "member.join",
@@ -495,7 +495,7 @@ describe("server actions write exactly one row", () => {
     unwrapOk(await membersActions.createInviteLink("member"));
     const second = await prisma.inviteLink.findFirstOrThrow({ where: { organizationId: orgId, usedAt: null } });
     state.headers = joiner.headers;
-    expect(await newRows(orgId, async () => expect(await acceptInviteLink(second.token)).toEqual({ ok: true }))).toEqual([]);
+    expect(await newRows(orgId, async () => expect(await acceptInviteLink(second.token)).toEqual({ ok: true, data: { needs2FA: false } }))).toEqual([]);
     expect((await prisma.inviteLink.findUniqueOrThrow({ where: { id: second.id } })).usedAt).toBeNull();
   });
 
@@ -516,7 +516,7 @@ describe("server actions write exactly one row", () => {
 
     // Unlocked again, both work as before.
     await prisma.user.update({ where: { id: owner.userId }, data: { disabledAt: null } });
-    expect(await acceptInviteLink(token)).toEqual({ ok: true });
+    expect(await acceptInviteLink(token)).toEqual({ ok: true, data: { needs2FA: false } });
   });
 
   it("acceptInvitation (accept-invitation/[id], no source edit) writes one member.join via the hook", async () => {
@@ -524,7 +524,7 @@ describe("server actions write exactly one row", () => {
     const invitee = await signUp();
     const { id } = await invite(orgId, owner, invitee.email);
     state.headers = invitee.headers;
-    const row = await oneRow(orgId, async () => expect(await acceptInvitation(id)).toEqual({ ok: true }));
+    const row = await oneRow(orgId, async () => expect(await acceptInvitation(id)).toEqual({ ok: true, data: { needs2FA: false } }));
     expect(row).toMatchObject({ actorUserId: invitee.userId, action: "member.join", metadata: { via: "invitation" } });
   });
 

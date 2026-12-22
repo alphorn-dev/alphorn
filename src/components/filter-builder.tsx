@@ -77,7 +77,13 @@ function TagsInput({
 
   return (
     <div className="flex flex-1 flex-col gap-1.5 min-w-0">
-      <div className="relative">
+      <div
+        className="relative"
+        onBlur={(e) => {
+          // Keep a tag typed without Enter, unless the focus moves to a suggestion.
+          if (!e.currentTarget.contains(e.relatedTarget)) addTag(inputValue);
+        }}
+      >
         <Input
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
@@ -96,6 +102,8 @@ function TagsInput({
               <button
                 key={tag}
                 type="button"
+                // Safari doesn't focus a clicked button: keep the focus in the input.
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => addTag(tag)}
                 className="w-full rounded-sm px-2 py-1 text-left text-xs hover:bg-muted"
               >
@@ -105,23 +113,22 @@ function TagsInput({
           </div>
         )}
       </div>
-      {value.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
-          {value.map((tag) => (
-            <Badge key={tag} variant="secondary" className="gap-1">
-              {tag}
-              <button
-                type="button"
-                aria-label={`Remove tag ${tag}`}
-                onClick={() => removeTag(tag)}
-                className="hover:text-destructive"
-              >
-                <X className="size-3" />
-              </button>
-            </Badge>
-          ))}
-        </div>
-      )}
+      {/* Always one line high: a tag added on blur must not move the button being clicked. */}
+      <div className="flex min-h-5 flex-wrap items-center gap-1">
+        {value.map((tag) => (
+          <Badge key={tag} variant="secondary" className="gap-1">
+            {tag}
+            <button
+              type="button"
+              aria-label={`Remove tag ${tag}`}
+              onClick={() => removeTag(tag)}
+              className="hover:text-destructive"
+            >
+              <X className="size-3" />
+            </button>
+          </Badge>
+        ))}
+      </div>
     </div>
   );
 }

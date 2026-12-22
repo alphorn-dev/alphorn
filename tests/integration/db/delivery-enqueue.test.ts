@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { nanoid } from "nanoid";
 import { prisma } from "@/lib/db";
 import { persistMessageAndEnqueueDeliveries } from "@/lib/delivery";
@@ -135,5 +135,32 @@ describe("persistMessageAndEnqueueDeliveries - integration", () => {
       queued: true,
     });
     expect(jobs).toHaveLength(0);
+  });
+
+  it("keeps the message when the queue fails, with deliveries the sweep can pick up", async () => {
+    const { webhookId, channelIds } = await seedWebhookWithChannels(2);
+    const insert = vi.spyOn(await getQueue(), "insert").mockRejectedValueOnce(new Error("queue down"));
+
+    const { messageId } = await persistMessageAndEnqueueDeliveries({
+      webhookId, title: "t", message: "m", priority: null, tags: [], payload: null, channelIds,
+    });
+
+    expect(insert).toHaveBeenCalledOnce();
+    insert.mockRestore();
+    const deliveries = await prisma.delivery.findMany({ where: { messageId } });
+    // PENDING, never attempted: markStaleDeliveries, then reenqueueOrphanedDeliveries.
+    expect(deliveries.map((d) => [d.status, d.attempts])).toEqual([["PENDING", 0], ["PENDING", 0]]);
+  });
+
+  it("stores a payload whose raw text held a deeply nested duplicate key", async () => {
+    const { webhookId } = await seedWebhookWithChannels(0);
+    const store = (payloadJson: string) =>
+      persistMessageAndEnqueueDeliveries({
+        webhookId, title: null, message: "m", priority: null, tags: [], payload: { a: 1 }, payloadJson, channelIds: [],
+      });
+    const nested = (depth: number) => `{"a":${"[".repeat(depth)}${"]".repeat(depth)},"a":1}`;
+    // The receiver re-serializes above 1000 brackets, see MAX_RAW_BRACKETS in src/lib/ingest.ts.
+    await expect(store(nested(20_000))).rejects.toThrow();
+    await expect(store(nested(999))).resolves.toMatchObject({ messageId: expect.any(String) });
   });
 });

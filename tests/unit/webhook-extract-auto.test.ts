@@ -303,8 +303,9 @@ describe("known source without detail text", () => {
       {},
       "Deploy",
     ],
-  ])("never sends the payload: %s", (_name, body, headers, title) => {
-    expect(extract(body, headers as Record<string, string>)).toMatchObject({ title, message: "No further details." });
+  ])("never sends the payload: %s", (name, body, headers, title) => {
+    const message = name.startsWith("Supabase") ? "Columns: email" : "No further details.";
+    expect(extract(body, headers as Record<string, string>)).toMatchObject({ title, message });
   });
 
   it("applies to a source chosen on the webhook, also when the payload looks like Slack", () => {

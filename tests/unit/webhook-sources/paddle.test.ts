@@ -106,4 +106,9 @@ describe("paddleSource", () => {
       ).title
     ).toBe("Paddle: transaction completed");
   });
+
+  it("reads HUF in hundredths, as Paddle sends it", () => {
+    const body = { event_type: "transaction.completed", data: { currency_code: "HUF", details: { totals: { total: "252000" } } } };
+    expect(paddleSource.extract(body, {}).title).toBe("Paddle: transaction completed HUF\u00a02,520");
+  });
 });

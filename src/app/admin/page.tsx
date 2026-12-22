@@ -2,7 +2,7 @@ import { requireInstanceAdmin } from "@/lib/auth/server";
 import Link from "next/link";
 import { getAdminOverview } from "@/lib/admin/queries";
 import { getProjectsNearLimit } from "@/lib/admin/quota";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -136,7 +136,7 @@ export default async function AdminOverviewPage() {
                         >
                           {Math.floor(p.ratio * 100)} %
                         </TableCell>
-                        <TableCell>{formatDate(p.periodEnd)}</TableCell>
+                        <TableCell><LocalTime date={p.periodEnd} dateOnly /></TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

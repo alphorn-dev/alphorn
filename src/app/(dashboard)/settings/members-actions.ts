@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/db";
 import { requireAdminOrOwner } from "@/lib/auth/server";
+import { exceedsFreeProjectLimit, lockOwnedProjects, NEW_OWNER_AT_LIMIT } from "@/lib/auth/free-project-limit";
 import { recordAudit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
@@ -219,10 +220,17 @@ export async function transferOwnership(memberId: string): Promise<ActionResult>
 
     // One transaction (no window with two owners or none) and one audit row; Better Auth's
     // update-member-role would write a role row per call.
-    await prisma.$transaction([
-      prisma.member.update({ where: { id: targetMember.id }, data: { role: "owner" } }),
-      prisma.member.update({ where: { id: callerMember.id }, data: { role: "admin" } }),
-    ]);
+    await prisma.$transaction(async (tx) => {
+      await lockOwnedProjects(tx, targetMember.userId);
+      if (await exceedsFreeProjectLimit(targetMember.userId, orgId, tx)) throw new UserError(NEW_OWNER_AT_LIMIT);
+      // Only while still an owner: of two transfers in parallel, the second one ends here.
+      const { count } = await tx.member.updateMany({
+        where: { id: callerMember.id, role: "owner" },
+        data: { role: "admin" },
+      });
+      if (count === 0) throw new UserError("Only owners can transfer ownership");
+      await tx.member.update({ where: { id: targetMember.id }, data: { role: "owner" } });
+    });
     await recordAudit({
       orgId,
       actor: { type: "user", userId: session.user.id },

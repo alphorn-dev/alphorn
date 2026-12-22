@@ -2,7 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireInstanceAdmin } from "@/lib/auth/server";
 import { getProjectDetail } from "@/lib/admin/queries";
-import { formatDate, formatDateTime } from "@/lib/format-date";
+import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import { BreadcrumbLabel } from "@/components/breadcrumbs";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,7 +36,7 @@ export default async function AdminProjectPage({ params }: { params: Promise<{ i
         <h1 className="text-2xl font-semibold tracking-tight">{project.name}</h1>
         <p className="text-sm text-muted-foreground">
           {project.slug ?? "no slug"} · <span className="font-mono">{project.id}</span> · created{" "}
-          {formatDate(project.createdAt)} ·{" "}
+          <LocalTime date={project.createdAt} dateOnly /> ·{" "}
           <Link href={`/admin/log?target=project:${project.id}`} className="hover:text-foreground hover:underline">
             Admin actions
           </Link>
@@ -104,7 +105,7 @@ export default async function AdminProjectPage({ params }: { params: Promise<{ i
                 <Badge variant="secondary">{billing.subscription.status}</Badge>
                 {billing.subscription.currentPeriodEnd && (
                   <span className="text-muted-foreground">
-                    period ends {formatDate(billing.subscription.currentPeriodEnd)}
+                    period ends <LocalTime date={billing.subscription.currentPeriodEnd} dateOnly />
                   </span>
                 )}
                 {/* Parsed as local midnight, so every server timezone shows that same calendar day. */}
@@ -173,7 +174,7 @@ export default async function AdminProjectPage({ params }: { params: Promise<{ i
                   <TableBody>
                     {billing.events.map((ev) => (
                       <TableRow key={ev.id}>
-                        <TableCell className="whitespace-nowrap">{formatDateTime(ev.occurredAt)}</TableCell>
+                        <TableCell className="whitespace-nowrap"><LocalTime date={ev.occurredAt} /></TableCell>
                         <TableCell>{ev.type}</TableCell>
                         <TableCell>{ev.fromPlan || ev.toPlan ? `${ev.fromPlan ?? "-"} → ${ev.toPlan ?? "-"}` : ""}</TableCell>
                         <TableCell>{ev.fromStatus || ev.toStatus ? `${ev.fromStatus ?? "-"} → ${ev.toStatus ?? "-"}` : ""}</TableCell>

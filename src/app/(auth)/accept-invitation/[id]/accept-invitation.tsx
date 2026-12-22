@@ -31,9 +31,12 @@ export function AcceptInvitation({
   async function handleAccept() {
     setAccepting(true);
     try {
-      unwrap(await acceptInvitation(invitationId));
-      toast.success(`Joined ${organizationName}`);
-      router.push("/");
+      const { needs2FA } = unwrap(await acceptInvitation(invitationId));
+      toast.success(`Joined ${organizationName}`, {
+        description: needs2FA ? "It requires two-factor authentication: set it up to open the project." : undefined,
+      });
+      // The profile page says what to add.
+      router.push(needs2FA ? "/profile" : "/");
     } catch (err) {
       showError(err, "Failed to join");
     } finally {

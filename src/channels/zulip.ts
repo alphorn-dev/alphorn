@@ -2,7 +2,7 @@ import { z } from "zod";
 import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
-import { basicAuthHeader, joinUrl, refineNotAppHost } from "./utils";
+import { basicAuthHeader, joinUrl, neutralizeChatText, refineNotAppHost } from "./utils";
 import { truncate } from "./truncate";
 import { traceHeaders } from "@/lib/webhook-loop/hops";
 import { meta } from "./zulip.meta";
@@ -24,9 +24,11 @@ registerChannel({
   async send(config, notification, context) {
     const { serverUrl, botEmail, apiKey, stream, topic } = config;
     const content = truncate(
-      notification.title
-        ? `**${notification.title}**\n${notification.message}`
-        : notification.message,
+      neutralizeChatText(
+        notification.title
+          ? `**${notification.title}**\n${notification.message}`
+          : notification.message,
+      ),
       ZULIP_CONTENT_MAX,
     );
     const res = await fetchWithTimeout(

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { randomBytes } from "crypto";
+import { createCipheriv, randomBytes } from "crypto";
 import {
   decryptJson,
+  decryptString,
   encryptJson,
   EncryptionKeyMissingError,
   isEncryptedJson,
@@ -53,6 +54,17 @@ describe("secrets", () => {
     const stored = encryptJson(config);
     setKey(newKey());
     expect(() => decryptJson(stored)).toThrow();
+  });
+
+  it("rejects a shortened auth tag", () => {
+    const key = randomBytes(32);
+    setKey(key.toString("base64"));
+    // A value whose data ends inside the tag: IV, 4 tag bytes, no ciphertext.
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    cipher.final();
+    const forged = `v1.${Buffer.concat([iv, cipher.getAuthTag().subarray(0, 4)]).toString("base64")}`;
+    expect(() => decryptString(forged)).toThrow(/authentication tag length/i);
   });
 
   it("rejects a key that is not 32 bytes", () => {

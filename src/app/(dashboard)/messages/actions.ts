@@ -11,8 +11,9 @@ import { evaluateFilter } from "@/lib/filter";
 import type { FilterDefinition } from "@/lib/filter/schema";
 import { persistMessageAndEnqueueDeliveries } from "@/lib/delivery";
 import { isWithinRetryWindow } from "@/worker/retry-window";
-import { messageOrderBy, parsePageSize } from "./query";
+import { messageOrderBy, parseList, parsePageSize } from "./query";
 import { idSchema } from "@/lib/schemas";
+import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
 import { runAction, UserError, type ActionResult } from "@/lib/action-result";
 import {
   checkMessageQuotaForSubscription,
@@ -34,25 +35,33 @@ export interface MessageFilters {
   size?: string;
 }
 
-// Comma-separated URL list, bounded in count and item length.
-const csvSchema = <T extends z.ZodType>(item: T, maxItems: number) =>
-  z.preprocess((v) => (typeof v === "string" ? v.split(",") : v), z.array(item).max(maxItems));
+// Postgres text can't hold a NUL character, not even as a search value.
+const text = (max: number) => z.string().max(max).refine((v) => !v.includes("\0"));
 
-// Bounds for URL-controlled filters; normal use stays far below them.
+// Comma-separated URL list, bounded in count and item length.
+const listSchema = <T>(item: z.ZodType<T, string>, maxItems: number) =>
+  z.string().transform(parseList).pipe(z.array(item).max(maxItems)).optional().catch(undefined);
+
+// Zod accepts the year 0000, Postgres doesn't.
+const daySchema = z.iso.date().refine((day) => day >= "1970").optional().catch(undefined);
+
+// Bounds for URL-controlled filters; normal use stays far below them. An invalid one is ignored.
 const messageFiltersSchema = z.object({
-  q: z.string().max(200).optional(),
+  q: text(200).optional().catch(undefined),
   // ponytail: received tags have no length cap, so this one is generous.
-  tag: csvSchema(z.string().max(200), 20).optional(),
-  status: csvSchema(z.enum(DeliveryStatus), 10).optional(),
-  priority: z.string().max(20).optional(),
-  webhook: csvSchema(idSchema, 100).optional(),
-  channel: csvSchema(idSchema, 100).optional(),
-  from: z.string().max(40).optional(),
-  to: z.string().max(40).optional(),
-  page: z.string().max(10).optional(),
-  sort: z.string().max(40).optional(),
-  size: z.string().max(10).optional(),
+  tag: listSchema(text(200), 20),
+  status: listSchema(z.string().pipe(z.enum(DeliveryStatus)), 10),
+  priority: listSchema(z.string().transform(Number).pipe(z.int().min(1).max(5)), 5),
+  webhook: listSchema(text(128), 100),
+  channel: listSchema(text(128), 100),
+  from: daySchema,
+  to: daySchema,
+  page: z.string().max(10).optional().catch(undefined),
+  sort: z.string().max(40).optional().catch(undefined),
+  size: z.string().max(10).optional().catch(undefined),
 });
+
+const deliveryChannelSelect = { id: true, name: true, type: true, deletedAt: true } satisfies Prisma.ChannelSelect;
 
 // Counting every match of a large project would read all of them on each page view.
 const COUNT_CAP = 10_000;
@@ -60,16 +69,20 @@ const COUNT_CAP = 10_000;
 export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
   const session = await requireSession();
   const filters = messageFiltersSchema.parse(rawFilters);
+  // What was applied, for the page to show: the raw values without the ignored ones.
+  const applied: MessageFilters = Object.fromEntries(
+    Object.entries(rawFilters).filter(([key]) => filters[key as keyof typeof filters] !== undefined),
+  );
   const orgId = session.session.activeOrganizationId;
   const pageSize = parsePageSize(filters.size);
-  if (!orgId) return { messages: [], total: 0, totalCapped: false, page: 1, pageSize };
+  if (!orgId) return { messages: [], total: 0, totalCapped: false, page: 1, pageSize, filters: applied };
 
   // Capped so a crafted ?page= cannot force a huge OFFSET scan.
-  const page = Math.min(COUNT_CAP / pageSize, Math.max(1, parseInt(filters.page ?? "1", 10) || 1));
+  let page = Math.min(COUNT_CAP / pageSize, Math.max(1, parseInt(filters.page ?? "1", 10) || 1));
 
   const where: Prisma.MessageWhereInput = { organizationId: orgId };
 
-  if (filters.tag) {
+  if (filters.tag?.length) {
     where.AND = filters.tag.map((t) => ({ tags: { has: t } }));
   }
 
@@ -80,13 +93,8 @@ export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
     ];
   }
 
-  if (filters.priority) {
-    const priorities = filters.priority.split(",").map(Number).filter(Boolean);
-    if (priorities.length === 1) {
-      where.priority = priorities[0];
-    } else if (priorities.length > 1) {
-      where.priority = { in: priorities };
-    }
+  if (filters.priority?.length) {
+    where.priority = { in: filters.priority };
   }
 
   if (filters.from || filters.to) {
@@ -96,27 +104,22 @@ export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
     };
   }
 
-  if (filters.webhook) {
-    const webhookIds = filters.webhook;
-    if (webhookIds.length === 1) {
-      where.webhookId = webhookIds[0];
-    } else {
-      where.webhookId = { in: webhookIds };
-    }
+  if (filters.webhook?.length) {
+    where.webhookId = { in: filters.webhook };
   }
 
   // Status and channel narrow the same delivery: "failed on Slack" means a
   // Slack delivery that failed, not any failure plus any Slack delivery.
-  if (filters.status || filters.channel) {
+  if (filters.status?.length || filters.channel?.length) {
     where.deliveries = {
       some: {
-        ...(filters.status ? { status: { in: filters.status } } : {}),
-        ...(filters.channel ? { channelId: { in: filters.channel } } : {}),
+        ...(filters.status?.length ? { status: { in: filters.status } } : {}),
+        ...(filters.channel?.length ? { channelId: { in: filters.channel } } : {}),
       },
     };
   }
 
-  const [messages, count] = await Promise.all([
+  const findPage = (page: number) =>
     prisma.message.findMany({
       where,
       // Only the columns the messages table renders - omit the payload JSONB
@@ -133,18 +136,28 @@ export async function getMessagesForOrg(rawFilters: MessageFilters = {}) {
           select: {
             id: true,
             status: true,
-            channel: { select: { id: true, name: true, type: true } },
+            channel: { select: deliveryChannelSelect },
           },
         },
       },
       orderBy: messageOrderBy(filters.sort),
       skip: (page - 1) * pageSize,
       take: pageSize,
-    }),
+    });
+  const [requested, count] = await Promise.all([
+    findPage(page),
     prisma.message.count({ where, take: COUNT_CAP + 1 }),
   ]);
+  let messages = requested;
+  const total = Math.min(count, COUNT_CAP);
+  // Past the end (an old link, or messages deleted since): show the last page.
+  const lastPage = Math.max(1, Math.ceil(total / pageSize));
+  if (page > lastPage) {
+    page = lastPage;
+    messages = await findPage(page);
+  }
 
-  return { messages, total: Math.min(count, COUNT_CAP), totalCapped: count > COUNT_CAP, page, pageSize };
+  return { messages, total, totalCapped: count > COUNT_CAP, page, pageSize, filters: applied };
 }
 
 // The tag filter only needs recently-seen tags, so bound the unnest to this
@@ -172,7 +185,8 @@ export async function getAllTagsForOrg(): Promise<string[]> {
 
 export async function getMessageById(id: string) {
   const { orgId } = await requireOrgSession();
-  id = idSchema.parse(id);
+  // Straight from the URL; Postgres rejects a query for anything but a UUID.
+  if (!z.guid().safeParse(id).success) return null;
 
   return prisma.message.findFirst({
     where: {
@@ -182,26 +196,58 @@ export async function getMessageById(id: string) {
     include: {
       webhook: { select: { id: true, name: true, deletedAt: true } },
       deliveries: {
-        include: { channel: { select: { id: true, name: true, type: true } } },
+        include: { channel: { select: deliveryChannelSelect } },
         orderBy: { createdAt: "desc" },
       },
     },
   });
 }
 
+// Far above what clicking through failures needs; keeps a script from hammering the providers.
+async function limitResends(orgId: string) {
+  try {
+    await enforceRateLimit(`app:resend:${orgId}`, 60, 60_000);
+  } catch (err) {
+    if (err instanceof RateLimitError) throw new UserError("Too many resends, try again in a minute");
+    throw err;
+  }
+}
+
+/**
+ * Sets deliveries back to PENDING and queues them, but only those whose status is still one of
+ * `from`: the worker or another resend may have picked them up since they were read.
+ */
+async function requeue(orgId: string, ids: string[], from: DeliveryStatus[]): Promise<number> {
+  const rows = await prisma.delivery.updateManyAndReturn({
+    where: { id: { in: ids }, channel: { organizationId: orgId, deletedAt: null }, status: { in: from } },
+    data: { status: "PENDING", lastError: null },
+    select: { id: true, channelId: true },
+  });
+  if (rows.length === 0) throw new UserError("Delivery is already in progress");
+
+  const queue = await getQueue();
+  await Promise.all(
+    rows.map((d) => queue.send(DELIVERY_QUEUE, { deliveryId: d.id }, { group: { id: d.channelId } })),
+  );
+  return rows.length;
+}
+
 export async function resendDelivery(deliveryId: string): Promise<ActionResult> {
   return runAction(async () => {
     const { orgId } = await requireAdminOrOwner();
     deliveryId = idSchema.parse(deliveryId);
+    await limitResends(orgId);
 
     const delivery = await prisma.delivery.findFirst({
       where: {
         id: deliveryId,
         channel: { organizationId: orgId },
       },
+      include: { channel: { select: { deletedAt: true } } },
     });
 
     if (!delivery) throw new UserError("Delivery not found");
+    if (delivery.channel.deletedAt) throw new UserError("This channel was deleted");
     if (delivery.status === "PENDING" || delivery.status === "PROCESSING") {
       throw new UserError("Delivery is already in progress");
     }
@@ -211,13 +257,7 @@ export async function resendDelivery(deliveryId: string): Promise<ActionResult> 
       throw new UserError("Deliveries older than 24 hours can't be resent");
     }
 
-    await prisma.delivery.update({
-      where: { id: delivery.id },
-      data: { status: "PENDING", lastError: null },
-    });
-
-    const queue = await getQueue();
-    await queue.send(DELIVERY_QUEUE, { deliveryId: delivery.id }, { group: { id: delivery.channelId } });
+    await requeue(orgId, [delivery.id], [delivery.status]);
   });
 }
 
@@ -226,29 +266,21 @@ export async function resendFailedDeliveries(messageId: string): Promise<ActionR
   return runAction(async () => {
     const { orgId } = await requireAdminOrOwner();
     messageId = idSchema.parse(messageId);
+    await limitResends(orgId);
 
     const failed = await prisma.delivery.findMany({
       where: {
         messageId,
-        channel: { organizationId: orgId },
+        channel: { organizationId: orgId, deletedAt: null },
         status: { in: ["FAILED", "STALE"] },
       },
-      select: { id: true, channelId: true, createdAt: true },
+      select: { id: true, createdAt: true },
     });
     // Same window as resendDelivery: the worker skips older rows.
     const resend = failed.filter((d) => isWithinRetryWindow(d.createdAt));
     if (resend.length === 0) throw new UserError("No failed deliveries can be resent");
 
-    await prisma.delivery.updateMany({
-      where: { id: { in: resend.map((d) => d.id) }, channel: { organizationId: orgId }, status: { in: ["FAILED", "STALE"] } },
-      data: { status: "PENDING", lastError: null },
-    });
-
-    const queue = await getQueue();
-    await Promise.all(
-      resend.map((d) => queue.send(DELIVERY_QUEUE, { deliveryId: d.id }, { group: { id: d.channelId } })),
-    );
-    return resend.length;
+    return requeue(orgId, resend.map((d) => d.id), ["FAILED", "STALE"]);
   });
 }
 
@@ -263,7 +295,7 @@ export async function getMessageDeliveries(messageId: string) {
       messageId,
       channel: { organizationId: orgId },
     },
-    include: { channel: { select: { id: true, name: true, type: true } } },
+    include: { channel: { select: deliveryChannelSelect } },
     orderBy: { createdAt: "desc" },
   });
 }
@@ -278,7 +310,7 @@ const recentMessageSelect = {
     select: {
       id: true,
       status: true,
-      channel: { select: { id: true, name: true, type: true } },
+      channel: { select: deliveryChannelSelect },
     },
   },
 } satisfies Prisma.MessageSelect;
@@ -306,11 +338,24 @@ export async function getWebhooksForSend() {
   });
 }
 
+/** For the message filter: disabled webhooks have messages too. */
+export async function getWebhooksForFilter() {
+  const session = await requireSession();
+  const orgId = session.session.activeOrganizationId;
+  if (!orgId) return [];
+
+  return prisma.webhook.findMany({
+    where: { organizationId: orgId, deletedAt: null },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+  });
+}
+
 const testMessageSchema = z.object({
-  title: z.string().max(200),
-  messageText: z.string().min(1, "Message is required").max(4000),
+  title: z.string().max(200, "Title must be 200 characters or fewer"),
+  messageText: z.string().min(1, "Message is required").max(4000, "Message must be 4000 characters or fewer"),
   priority: z.number().int().min(1).max(5).nullish(),
-  tags: z.array(z.string().max(50)).max(20).optional(),
+  tags: z.array(z.string().max(50, "Tags must be 50 characters or fewer")).max(20, "Use at most 20 tags").optional(),
 });
 
 export async function sendTestMessage(
@@ -319,63 +364,62 @@ export async function sendTestMessage(
   messageText: string,
   priority?: number | null,
   tags?: string[],
-): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
-  const { orgId } = await requireAdminOrOwner();
-  webhookId = idSchema.parse(webhookId);
-  // Same caps as messages received on a webhook (src/lib/webhook-extract).
-  ({ title, messageText, priority, tags } = testMessageSchema.parse({ title, messageText, priority, tags }));
+): Promise<ActionResult<{ messageId: string }>> {
+  return runAction(async () => {
+    const { orgId } = await requireAdminOrOwner();
+    webhookId = idSchema.parse(webhookId);
+    // Same caps as messages received on a webhook (src/lib/webhook-extract).
+    ({ title, messageText, priority, tags } = testMessageSchema.parse({ title, messageText, priority, tags }));
 
-  const webhook = await prisma.webhook.findFirst({
-    where: { id: webhookId, organizationId: orgId, enabled: true, deletedAt: null },
-    include: { channels: { include: { channel: true } } },
-  });
-  if (!webhook) return { ok: false, error: "Webhook not found" };
+    const webhook = await prisma.webhook.findFirst({
+      where: { id: webhookId, organizationId: orgId, enabled: true, deletedAt: null },
+      include: { channels: { include: { channel: true } } },
+    });
+    if (!webhook) throw new UserError("Webhook not found");
 
-  // A UI test message is a real message: it is stored and delivered, so it
-  // counts against the quota like one received on the webhook.
-  const quota = await checkMessageQuotaForSubscription(orgId, await getOrCreateSubscription(orgId));
-  // Expected outcomes are returned, not thrown: React masks thrown action
-  // messages in production and Next reports them as request errors.
-  if (!quota.allowed) {
-    return {
-      ok: false,
-      error: `Your organization has used all ${quota.limit.toLocaleString("en-US")} messages for this billing period. Upgrade your plan or buy a message pack in Billing to send more.`,
+    // A UI test message is a real message: it is stored and delivered, so it
+    // counts against the quota like one received on the webhook.
+    const quota = await checkMessageQuotaForSubscription(orgId, await getOrCreateSubscription(orgId));
+    if (!quota.allowed) {
+      throw new UserError(
+        `Your organization has used all ${quota.limit.toLocaleString("en-US")} messages for this billing period. Upgrade your plan or buy a message pack in Billing to send more.`,
+      );
+    }
+
+    const normalizedTags = tags?.filter(Boolean) ?? [];
+    const payload = { title, message: messageText, _source: "ui" };
+    const filterMessage = {
+      title,
+      message: messageText,
+      priority: priority ?? null,
+      tags: normalizedTags,
+      payload,
     };
-  }
+    // Same eligibility as the receiver (src/app/n/[publicId]/route.ts),
+    // including the per-webhook mute on the link.
+    const enabledChannels = webhook.channels.filter(
+      (wc) =>
+        wc.enabled &&
+        wc.channel.enabled &&
+        evaluateFilter(filterMessage, wc.filter as FilterDefinition | null),
+    );
+    if (enabledChannels.length === 0) {
+      throw new UserError("No enabled channels matched for this webhook");
+    }
 
-  const normalizedTags = tags?.filter(Boolean) ?? [];
-  const payload = { title, message: messageText, _source: "ui" };
-  const filterMessage = {
-    title,
-    message: messageText,
-    priority: priority ?? null,
-    tags: normalizedTags,
-    payload,
-  };
-  // Same eligibility as the receiver (src/app/n/[publicId]/route.ts),
-  // including the per-webhook mute on the link.
-  const enabledChannels = webhook.channels.filter(
-    (wc) =>
-      wc.enabled &&
-      wc.channel.enabled &&
-      evaluateFilter(filterMessage, wc.filter as FilterDefinition | null),
-  );
-  if (enabledChannels.length === 0) {
-    return { ok: false, error: "No enabled channels matched for this webhook" };
-  }
+    const { messageId } = await persistMessageAndEnqueueDeliveries({
+      webhookId: webhook.id,
+      title,
+      message: messageText,
+      priority: priority ?? null,
+      tags: normalizedTags,
+      payload,
+      channelIds: enabledChannels.map((wc) => wc.channelId),
+    });
 
-  const { messageId } = await persistMessageAndEnqueueDeliveries({
-    webhookId: webhook.id,
-    title,
-    message: messageText,
-    priority: priority ?? null,
-    tags: normalizedTags,
-    payload,
-    channelIds: enabledChannels.map((wc) => wc.channelId),
+    revalidatePath("/messages");
+    return { messageId };
   });
-
-  revalidatePath("/messages");
-  return { ok: true, messageId };
 }
 
 const STATS_WINDOW_DAYS = 30;
@@ -398,11 +442,11 @@ export async function getDashboardStats() {
       staleCount: 0,
       pendingCount: 0,
       recentMessages: [],
-      setup: { hasWebhook: false, hasChannel: false, hasLinkedChannel: false },
+      setup: { hasWebhook: false, hasChannel: false, hasLinkedChannel: false, hasMessage: false },
     };
   }
 
-  const [totalMessages, deliveryCountsRaw, recentMessages, webhook, channel, link] = await Promise.all([
+  const [totalMessages, deliveryCountsRaw, recentMessages, webhook, channel, link, received] = await Promise.all([
     prisma.message.count({
       where: { organizationId: orgId, createdAt: { gte: since } },
     }),
@@ -439,6 +483,8 @@ export async function getDashboardStats() {
       where: { webhook: { organizationId: orgId, deletedAt: null }, channel: { deletedAt: null } },
       select: { webhookId: true },
     }),
+    // Outlives the messages, which the retention sweep deletes.
+    prisma.usageCounter.findFirst({ where: { organizationId: orgId }, select: { hour: true } }),
   ]);
 
   const counts = deliveryCountsRaw[0];
@@ -456,6 +502,11 @@ export async function getDashboardStats() {
     staleCount,
     pendingCount,
     recentMessages,
-    setup: { hasWebhook: !!webhook, hasChannel: !!channel, hasLinkedChannel: !!link },
+    setup: {
+      hasWebhook: !!webhook,
+      hasChannel: !!channel,
+      hasLinkedChannel: !!link,
+      hasMessage: recentMessages.length > 0 || !!received,
+    },
   };
 }

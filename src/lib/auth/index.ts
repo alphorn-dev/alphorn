@@ -15,12 +15,12 @@ import { canCreateUser, isInvitationSenderActive } from "./signup";
 import { instanceAdminEmails } from "./instance-admin";
 import { LONGEST_RATE_LIMIT_WINDOW_MS, throttleSignIn } from "./sign-in-throttle";
 import { microsoftEmailVerified } from "./microsoft-email";
+import { NO_PROVIDER_TOKENS } from "./provider-tokens";
 import { clientIp } from "../http/client-ip";
 import { enforceRateLimit, RateLimitError } from "../rate-limit";
 import { assertSignInAllowed, reportSignIn, reportSignUp, securityAfter, securityBefore } from "./security-hooks";
-import { isBillingEnabled } from "../billing/paddle";
 import { FREE_PROJECT_LIMIT } from "../billing/plans";
-import { effectivePlan } from "../billing/subscription";
+import { atFreeProjectLimit, exceedsFreeProjectLimit, NEW_OWNER_AT_LIMIT, undoExcessProject } from "./free-project-limit";
 import { truncate } from "@/channels/truncate";
 import { errorLogFields, isExternalDeliveryError } from "@/channels/errors";
 import {
@@ -159,9 +159,11 @@ async function targetOrgIds(
     const org = await prisma.organization.findUnique({ where: { slug }, select: { id: true } });
     ids.push(org?.id ?? UNKNOWN_ORG);
   }
-  if (ids.length > 0) return [...new Set(ids)];
-  const active = session.session.activeOrganizationId;
-  return typeof active === "string" && active ? [active] : [];
+  // Endpoints with a body never look at the URL: without a project in the body they act on the
+  // active one, whatever the URL names.
+  const namedInBody = str(body?.organizationId).length + str(body?.organizationSlug).length > 0;
+  if (ids.length === 0 || (body && !namedInBody)) ids.push(...str(session.session.activeOrganizationId));
+  return [...new Set(ids)];
 }
 
 // The member list and pending invitations hold the email address of everyone in a project.
@@ -204,6 +206,41 @@ function assertProjectName(name: unknown): void {
   }
 }
 
+/** Invitation emails show the sender's name, so it must not carry a whole message. */
+function assertUserName(name: unknown): void {
+  if (typeof name === "string" && name.length > 100) {
+    throw new APIError("BAD_REQUEST", { message: "Name is too long" });
+  }
+}
+
+/**
+ * Invitations (including resends) send mail with text the sender chose to any address. Runs for
+ * the settings server action too, which skips Better Auth's own rate limiter.
+ */
+async function limitInvitations(ctx: OrgCtx): Promise<void> {
+  const session = await getSessionFromCtx(ctx);
+  // The project the endpoint acts on: it reads nothing but these two.
+  const orgId = ctx.body?.organizationId || session?.session.activeOrganizationId;
+  if (!session || typeof orgId !== "string") return;
+  // The endpoint refuses anyone else; they must not use up the project's budget.
+  const sender = await prisma.member.findFirst({
+    where: { organizationId: orgId, userId: session.user.id, role: { in: ["owner", "admin"] } },
+    select: { id: true },
+  });
+  if (!sender) return;
+  try {
+    await enforceRateLimit(`app:inviteUser:${session.user.id}`, 30, 60 * 60_000);
+    await enforceRateLimit(`app:inviteProject:${orgId}`, 60, 60 * 60_000);
+  } catch (err) {
+    if (!(err instanceof RateLimitError)) throw err;
+    throw new APIError(
+      "TOO_MANY_REQUESTS",
+      { message: `Too many invitations. Try again in ${Math.ceil(err.retryAfterMs / 60_000)} minutes, or share an invite link.` },
+      { "X-Retry-After": Math.ceil(err.retryAfterMs / 1000).toString() },
+    );
+  }
+}
+
 async function assertInviterActive(ctx: OrgCtx): Promise<void> {
   const id = (ctx.body as { invitationId?: unknown } | undefined)?.invitationId;
   if (typeof id !== "string") return;
@@ -215,35 +252,38 @@ async function assertInviterActive(ctx: OrgCtx): Promise<void> {
   if (!(await isInvitationSenderActive(invitation))) {
     throw new APIError("FORBIDDEN", { message: "This invitation is no longer valid" });
   }
+  if (invitation.role === "owner") {
+    const session = await getSessionFromCtx(ctx);
+    if (session && (await exceedsFreeProjectLimit(session.user.id, invitation.organizationId))) {
+      throw freeProjectLimitReached();
+    }
+  }
 }
 
-/**
- * Hosted: a user may own FREE_PROJECT_LIMIT projects on the free plan, or the free quota
- * multiplies with every new project. Every project is created through this endpoint.
- */
-async function assertFreeProjectLimit(ctx: OrgCtx): Promise<void> {
-  if (!isBillingEnabled()) return;
-  const session = await getSessionFromCtx(ctx);
-  if (!session) return;
-  const owned = await prisma.member.findMany({
-    where: { userId: session.user.id, role: "owner" },
-    select: {
-      organization: {
-        select: {
-          subscription: {
-            select: { plan: true, status: true, currentPeriodEnd: true, manualPlanExpiresAt: true, paddleSubscriptionId: true },
-          },
-        },
-      },
-    },
+const freeProjectLimitReached = () =>
+  new APIError("FORBIDDEN", {
+    message: `The free plan includes up to ${FREE_PROJECT_LIMIT} projects. Upgrade or delete a project to create another one.`,
   });
-  const free = owned.filter(
-    (m) => !m.organization.subscription || effectivePlan(m.organization.subscription) === "free",
-  ).length;
-  if (free >= FREE_PROJECT_LIMIT) {
-    throw new APIError("FORBIDDEN", {
-      message: `The free plan includes up to ${FREE_PROJECT_LIMIT} projects. Upgrade or delete a project to create another one.`,
-    });
+
+async function assertFreeProjectLimit(ctx: OrgCtx): Promise<void> {
+  const session = await getSessionFromCtx(ctx);
+  if (session && (await atFreeProjectLimit(session.user.id))) throw freeProjectLimitReached();
+}
+
+/** Making a member an owner gives them the project; the app's own way is transferOwnership(). */
+// ponytail: no lock here or for owner invitations, unlike create and transfer. Both take an extra
+// account per project and are not offered in the UI; lock like transferOwnership() if abused.
+async function assertNewOwnerLimit(ctx: OrgCtx): Promise<void> {
+  const session = await getSessionFromCtx(ctx);
+  const memberId = ctx.body?.memberId;
+  if (!session || typeof memberId !== "string") return;
+  // Runs before the endpoint's own checks: look only inside projects the caller owns.
+  const member = await prisma.member.findFirst({
+    where: { id: memberId, organization: { members: { some: { userId: session.user.id, role: "owner" } } } },
+    select: { userId: true, organizationId: true },
+  });
+  if (member && (await exceedsFreeProjectLimit(member.userId, member.organizationId))) {
+    throw new APIError("FORBIDDEN", { message: NEW_OWNER_AT_LIMIT });
   }
 }
 
@@ -387,11 +427,8 @@ export const auth = betterAuth({
   account: {
     accountLinking: {
       enabled: true,
-      // Trusted providers link to an existing account by email even when the
-      // provider marks the email unverified. Microsoft (tenant "common") lets
-      // anyone set an arbitrary email in their own tenant, so it is not
-      // trusted: it links only when Better Auth sees a verified email.
-      trustedProviders: ["github", "google"],
+      // No trustedProviders: those link to an existing account by email even when the provider
+      // marks the email unverified. Accounts that are already linked sign in either way.
     },
   },
   // OAuth callback failures land on the sign-in page (?error=CODE) instead of Better Auth's error page.
@@ -443,6 +480,12 @@ export const auth = betterAuth({
     },
   },
   databaseHooks: {
+    account: {
+      // Alphorn needs no provider tokens after the sign-in (see provider-tokens.ts), so they are not stored. The update
+      // hook also clears those an older version stored, on the next sign-in.
+      create: { before: async () => ({ data: NO_PROVIDER_TOKENS }) },
+      update: { before: async () => ({ data: NO_PROVIDER_TOKENS }) },
+    },
     session: {
       create: {
         // Signing in with a passkey proves the second factor on its own; an SSO sign-in counts
@@ -521,9 +564,15 @@ export const auth = betterAuth({
       }
 
       if (ctx.path === "/sign-up/email") {
+        assertUserName(ctx.body?.name);
         const email = ctx.body?.email as string | undefined;
         const password = ctx.body?.password as string | undefined;
         if (email && password) assertStrongPassword(email, password);
+        return;
+      }
+
+      if (ctx.path === "/update-user") {
+        assertUserName(ctx.body?.name);
         return;
       }
 
@@ -559,6 +608,10 @@ export const auth = betterAuth({
       if (ctx.path === "/organization/update-member-role" || ctx.path === "/organization/invite-member") {
         assertSingleRole(ctx.body?.role);
       }
+      if (ctx.path === "/organization/update-member-role" && ctx.body?.role === "owner") {
+        await assertNewOwnerLimit(ctx);
+      }
+      if (ctx.path === "/organization/invite-member") await limitInvitations(ctx);
       if (ctx.path === "/organization/create") assertProjectName(ctx.body?.name);
       if (ctx.path === "/organization/update") assertProjectName(ctx.body?.data?.name);
       if (ctx.path === "/organization/accept-invitation") await assertInviterActive(ctx);
@@ -576,6 +629,9 @@ export const auth = betterAuth({
       // Paddle subscription is still live.
       disableOrganizationDeletion: true,
       organizationHooks: {
+        afterCreateOrganization: async ({ organization: org, user }) => {
+          if (await undoExcessProject(user.id, org.id)) throw freeProjectLimitReached();
+        },
         // Better Auth does not look; the unique key would answer 500.
         beforeAcceptInvitation: async ({ user, organization: org }) => {
           const member = await prisma.member.findFirst({
@@ -594,7 +650,8 @@ export const auth = betterAuth({
             `You've been invited to ${truncate(org.name, 100)} - Alphorn`,
             invitationEmailTemplate(
               org.name,
-              inviter.user.name || inviter.user.email,
+              // Names from before the limit, or from a sign-in provider, can be longer.
+              truncate(inviter.user.name || inviter.user.email, 100),
               acceptUrl,
             ),
           );

@@ -101,4 +101,10 @@ describe("shopifySource", () => {
     ).toBe("New order");
     expect(shopifySource.extract({}, headers("refunds/create")).title).toBe("Refund on order ?");
   });
+
+  it("shows only the id of a customer", () => {
+    const gid = "gid://shopify/Customer/706405506930370084";
+    const customer = { id: 1, admin_graphql_api_id: gid, first_name: "Alice", email: "alice@example.com" };
+    expect(shopifySource.extract(customer, headers("customers/create")).message).toBe(`ID: ${gid}`);
+  });
 });

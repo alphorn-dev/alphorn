@@ -21,6 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useSidebar } from "@/components/ui/sidebar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ChevronsUpDown, Check, Plus, ShieldAlert } from "lucide-react";
@@ -43,6 +44,7 @@ export function OrgSwitcher({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const { setOpenMobile } = useSidebar();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -51,26 +53,38 @@ export function OrgSwitcher({
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setCreating(true);
-    const { error } = await authClient.organization.create({
-      name: newOrgName,
-      slug: generateOrgSlug(newOrgName),
-    });
-    setCreating(false);
-    if (error) {
-      showError(error, "Failed to create project");
+    try {
+      const { error } = await authClient.organization.create({
+        name: newOrgName,
+        slug: generateOrgSlug(newOrgName),
+      });
+      if (error) {
+        showError(error, "Failed to create project");
+        return;
+      }
+    } catch (err) {
+      showError(err, "Failed to create project");
       return;
+    } finally {
+      setCreating(false);
     }
     setDialogOpen(false);
     setNewOrgName("");
+    showNewProject();
+  }
+
+  function showNewProject() {
+    setOpenMobile(false);
+    // Leave detail pages and drop list filters: their ids belong to the previous project.
+    const list = pathname?.match(/^\/(webhooks|channels|messages)(\/|$)/);
+    // push alone keeps the shared layout (sidebar props); refresh re-renders it for the new project.
+    if (list) router.push(`/${list[1]}`);
     router.refresh();
   }
 
   async function handleSelect(orgId: string) {
     await authClient.organization.setActive({ organizationId: orgId });
-    const detailMatch = pathname?.match(/^\/(webhooks|channels|messages)\/[^/]+/);
-    // push alone keeps the shared layout (sidebar props); refresh re-renders it for the new project.
-    if (detailMatch) router.push(`/${detailMatch[1]}`);
-    router.refresh();
+    showNewProject();
   }
 
   return (
