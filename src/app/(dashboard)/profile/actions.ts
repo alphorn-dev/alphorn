@@ -2,7 +2,7 @@
 
 import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
+import { auth, emailChangeKey } from "@/lib/auth";
 import { currentUserHasPassword, requireSession } from "@/lib/auth/server";
 import { factorState, grantPasskeyReauth } from "@/lib/auth/second-factor-hooks";
 import { hasSecondFactor, REAUTH_MS } from "@/lib/auth/second-factor";
@@ -73,10 +73,17 @@ export async function requestEmailChange(
       return validation;
     }
 
+    // The link works only while this session exists (assertEmailChangeSession). Valid as long as the
+    // link, one hour; the retention sweep removes it.
+    const updateTo = newEmail.trim().toLowerCase();
+    const id = emailChangeKey(session.user.id, updateTo);
+    const request = { value: session.session.id, expiresAt: new Date(Date.now() + 3_600_000) };
+    await prisma.verification.upsert({ where: { id }, create: { id, identifier: id, ...request }, update: request });
+
     // Better Auth sends no mail to an address that already has an account, and says nothing. Not
     // awaited, or the time the mail takes would tell; a failed mail is logged where it is sent.
     void auth.api
-      .changeEmail({ headers: await headers(), body: { newEmail: newEmail.trim().toLowerCase() } })
+      .changeEmail({ headers: await headers(), body: { newEmail: updateTo } })
       .catch((err) =>
         // Not the message: SMTP rejections usually quote the recipient address.
         logger.info({ component: "auth", userId: session.user.id, ...errorLogFields(err) }, "Email change request failed"),

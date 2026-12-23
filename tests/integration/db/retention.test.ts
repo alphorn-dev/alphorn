@@ -69,6 +69,12 @@ describe("startAuditRetention: expired rows", () => {
         { id: "s-live", token: nanoid(), userId, expiresAt: daysAgo(-1), updatedAt: new Date() },
       ],
     });
+    await prisma.verification.createMany({
+      data: [
+        { id: "v-old", identifier: "v", value: "v", expiresAt: daysAgo(2) },
+        { id: "v-live", identifier: "v", value: "v", expiresAt: daysAgo(-1) },
+      ],
+    });
     const link = { organizationId: orgId, createdByUserId: userId };
     await prisma.inviteLink.createMany({
       data: [
@@ -95,6 +101,7 @@ describe("startAuditRetention: expired rows", () => {
     await runSweep();
     await vi.waitFor(async () => {
       expect(await prisma.session.findMany({ select: { id: true }, orderBy: { id: "asc" } })).toEqual([{ id: "s-live" }, { id: "s-recent" }]);
+      expect(await prisma.verification.findMany({ select: { id: true } })).toEqual([{ id: "v-live" }]);
       expect(await prisma.inviteLink.findMany({ select: { id: true }, orderBy: { id: "asc" } })).toEqual([{ id: "l-live" }, { id: "l-recent-used" }]);
       expect(await prisma.paddleEvent.findMany({ select: { id: true } })).toEqual([{ id: "evt_recent" }]);
       expect(await prisma.usageCounter.count()).toBe(1);

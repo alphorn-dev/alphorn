@@ -166,6 +166,9 @@ async function deleteExpiredRows() {
   const sessions = await inBatches(() =>
     count(prisma.session.deleteMany({ where: { expiresAt: { lt: daysAgo(SESSION_GRACE_DAYS) } }, limit })),
   );
+  const verifications = await inBatches(() =>
+    count(prisma.verification.deleteMany({ where: { expiresAt: { lt: daysAgo(1) } }, limit })),
+  );
   const inviteLinks = await inBatches(() =>
     count(prisma.inviteLink.deleteMany({ where: { expiresAt: { lt: daysAgo(INVITE_LINK_GRACE_DAYS) } }, limit })),
   );
@@ -186,7 +189,7 @@ async function deleteExpiredRows() {
       AND NOT EXISTS (SELECT 1 FROM "Delivery" d WHERE d."channelId" = c."id")
   `;
 
-  const deleted = { sessions, inviteLinks, paddleEvents, usageCounters, webhooks, channels };
+  const deleted = { sessions, verifications, inviteLinks, paddleEvents, usageCounters, webhooks, channels };
   if (Object.values(deleted).some((n) => n > 0)) {
     logger.info({ component: "retention", deleted }, "Swept expired rows");
   }

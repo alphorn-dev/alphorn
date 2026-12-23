@@ -53,14 +53,22 @@ describe("with a mail server", () => {
 
     // A new password signs the requesting session out; its link must not work any more.
     await auth.api.changePassword({ headers: own, body: { currentPassword: PASSWORD, newPassword: "another-horse-battery-2" } });
-    for (const headers of [new Headers(), other]) {
+    // Not even when the user opens it while signed in.
+    for (const headers of [new Headers(), other, own]) {
       const res = await auth.handler(new Request(url, { headers }));
       expect([res.status, res.headers.get("location")]).toEqual([302, "/sign-in?error=email_change_signed_out"]);
     }
     const email = async () => (await prisma.user.findUniqueOrThrow({ where: { id } })).email;
     expect(await email()).toBe(body.email);
 
-    await auth.handler(new Request(url, { headers: own }));
-    expect(await email()).toBe("attacker@example.com");
+    // The user's own request works, from another device of theirs too.
+    state.headers = own;
+    state.sent = [];
+    await requestEmailChange("another-horse-battery-2", "New-Address@example.com");
+    await vi.waitFor(() => expect(state.sent).toHaveLength(1));
+    const ownUrl = new URL(/href="([^"]+)"/.exec(state.sent[0].html)![1].replaceAll("&amp;", "&"));
+    body.password = "another-horse-battery-2";
+    await auth.handler(new Request(ownUrl, { headers: await signIn() }));
+    expect(await email()).toBe("new-address@example.com");
   });
 });

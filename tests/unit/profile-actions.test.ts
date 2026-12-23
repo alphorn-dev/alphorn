@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   prisma: {
     member: { findMany: vi.fn() },
+    verification: { upsert: vi.fn() },
     $transaction: vi.fn(),
   },
   authApi: { changeEmail: vi.fn(), verifyPassword: vi.fn() },
@@ -11,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/db", () => ({ prisma: mocks.prisma }));
-vi.mock("@/lib/auth", () => ({ auth: { api: mocks.authApi } }));
+vi.mock("@/lib/auth", () => ({ auth: { api: mocks.authApi }, emailChangeKey: () => "key" }));
 vi.mock("@/lib/auth/server", () => ({
   requireSession: vi.fn(async () => ({
     user: { id: "u1", email: "u1@example.com" },

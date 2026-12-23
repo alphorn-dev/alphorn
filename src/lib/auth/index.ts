@@ -127,11 +127,15 @@ const ORG_PATHS_WITHOUT_2FA = new Set([
 
 type OrgCtx = Parameters<typeof getSessionFromCtx>[0];
 
+/** Verification row that notes which session requested an email change. */
+export const emailChangeKey = (userId: string, newEmail: string) => `email-change:${userId}:${newEmail}`;
+
 /**
- * The link that confirms a new email address needs a session of that user. Better Auth accepts it
- * without one, so a change requested by someone who has since been signed out (new password, "sign
- * out all other devices") would still go through and hand them the account. The payload is read
- * unverified: this only adds a refusal, the endpoint checks the signature.
+ * The link that confirms a new email address needs a session of that user, and the session that
+ * requested it (noted by requestEmailChange()) must still exist. Better Auth checks neither, so a
+ * change requested by someone who has since been signed out (new password, "sign out all other
+ * devices") would still hand them the account, at the latest when they get the user to open the
+ * link. The payload is read unverified: this only adds a refusal, the endpoint checks the signature.
  */
 async function assertEmailChangeSession(ctx: Parameters<Parameters<typeof createAuthMiddleware>[0]>[0]): Promise<void> {
   let claims: { updateTo?: unknown; userId?: unknown } | null;
@@ -142,7 +146,17 @@ async function assertEmailChangeSession(ctx: Parameters<Parameters<typeof create
   }
   if (!claims?.updateTo) return;
   const session = await getSessionFromCtx(ctx, { disableRefresh: true, disableCookieCache: true });
-  if (session?.user.id !== claims.userId) throw ctx.redirect("/sign-in?error=email_change_signed_out");
+  const request =
+    session && session.user.id === claims.userId
+      ? await prisma.verification.findUnique({ where: { id: emailChangeKey(session.user.id, String(claims.updateTo)) } })
+      : null;
+  const requestedBy =
+    request &&
+    (await prisma.session.findFirst({
+      where: { id: request.value, userId: session!.user.id, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    }));
+  if (!requestedBy) throw ctx.redirect("/sign-in?error=email_change_signed_out");
 }
 
 // Never matches a project (ids are nanoids): stands in for a slug that resolves to none.
