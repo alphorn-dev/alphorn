@@ -4,11 +4,9 @@ Templates we maintain for PaaS catalogs. All of them use the same image
 (`ghcr.io/alphorn-dev/alphorn`) and PostgreSQL 18 (required: the schema uses
 `uuidv7()`).
 
-**Releasing:** `pnpm release X.Y.Z` pins the version in `render.yaml`,
-`deploy/dokploy/alphorn/{docker-compose.yml,meta.json}` and
-`deploy/coolify/alphorn.yaml`, moves the `Unreleased` entries of `CHANGELOG.md`
-under `## [X.Y.Z]` (refuses if there are none), commits, tags `vX.Y.Z` and
-pushes (after a confirmation). The GitHub release uses that section as its notes. Afterwards, update the image tag in the Railway template in the dashboard.
+**Releasing:** `pnpm release X.Y.Z` pins the version in these templates; see
+[RELEASING.md](../RELEASING.md). Railway is the one template to update by hand
+afterwards.
 
 | Platform | File | How it reaches users |
 |---|---|---|

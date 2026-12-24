@@ -27,7 +27,7 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   exit 1
 fi
 
-# Every file that pins the image version. Keep in sync with deploy/README.md.
+# Every file that pins the image version. Keep in sync with RELEASING.md.
 image_files="render.yaml deploy/dokploy/alphorn/docker-compose.yml deploy/coolify/alphorn.yaml"
 for f in $image_files; do
   sed -i.bak -E "s#(ghcr\.io/alphorn-dev/alphorn:)[0-9]+\.[0-9]+\.[0-9]+#\1$version#" "$f"

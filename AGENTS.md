@@ -24,7 +24,7 @@ Always `pnpm` (version pinned in `packageManager`, also in the `Dockerfile`), ne
 - `pnpm db:deploy` - apply migrations only (CI, Docker entrypoint runs it on every start). **Never `pnpm db:push`** against shared or production DBs. `db:seed` has no seed configured.
 - `pnpm build:worker` / `pnpm build:otel` - esbuild bundles to `worker.mjs` / `otel.mjs` (gitignored, built in the Dockerfile).
 - `pnpm dlx shadcn@latest add <component>` - add a UI component to `src/components/ui/`.
-- `pnpm reset-2fa` - admin script to clear a locked-out user's second factor. `pnpm release X.Y.Z` - cut a release (see Changelog below).
+- `pnpm reset-2fa` - admin script to clear a locked-out user's second factor. `pnpm release X.Y.Z` - cut a release (`RELEASING.md`).
 
 ## Design Principles
 
