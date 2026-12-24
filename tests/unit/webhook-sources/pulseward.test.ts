@@ -86,7 +86,8 @@ const webhookBody = {
       "shortId": "WEB-42"
     }
   },
-  "timestamp": "2026-11-22T11:00:00Z"
+  "timestamp": "2026-11-22T11:00:00Z",
+  "text": "🔴 [Web] New issue WEB-42: TypeError: a < b & c\napp.js in run\nLevel: error\nEnvironment: production\nEvents: 3\nhttps://pw.example/acme/errors/issues/WEB-42"
 };
 const headers = { "x-pulseward-event": "issue.new_issue", "x-pulseward-delivery": alphornBody.id };
 const templates = { titleTemplate: null, messageTemplate: null, tagsTemplate: null, priorityTemplate: null };
