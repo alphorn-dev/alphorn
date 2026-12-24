@@ -20,3 +20,8 @@ describe("truncate", () => {
     expect(truncate("abc", 0)).toBe("…");
   });
 });
+
+it("does not split an emoji", () => {
+  expect(truncate("ab🚨cd", 4)).toBe("ab…");
+  expect(truncate("ab🚨cd", 5)).toBe("ab🚨…");
+});

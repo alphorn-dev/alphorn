@@ -18,6 +18,8 @@ Every finding names the file and line, the trigger, and the consequence. If you 
 - `getSession()` / `getRawSession()` used for an access decision (skips the second-factor policy).
 - A Prisma query on project data that is not scoped by the `orgId` from the auth helper, or trusts an `organizationId` / record id from the client. Includes `update`/`delete` by `id` alone and nested relations reached without an org filter.
 - Reads of `Webhook` / `Channel` missing `deletedAt: null`.
+- A cross-tenant (unscoped by `orgId`) query outside `src/lib/admin/`, or an import of `src/lib/admin/` from anywhere but `src/app/admin/` and `scripts/reset-second-factor.ts`. Admin pages and actions that do not start with `requireInstanceAdmin()`.
+- A mutation of project data (webhooks, channels, settings, members, billing, admin changes) without a `recordAudit()` call, one that writes the row twice (action plus hook), or audit `metadata` holding config values, keys, tokens or payload data.
 - Pages under `src/app/(dashboard)` that render admin-only controls or data after only `requireOrgSession()`.
 - New public routes or changes to the public path list / matcher in `src/proxy.ts`.
 

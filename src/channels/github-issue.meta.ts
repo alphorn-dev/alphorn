@@ -53,6 +53,7 @@ export const meta: ChannelMeta = {
       key: "assignCopilot",
       label: "Assign to Copilot",
       type: "switch",
+      default: false,
       helpText: "Assign the issue to Copilot's coding agent",
     },
   ],

@@ -17,10 +17,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { toast } from "sonner";
+import { LocalTime } from "@/components/relative-time";
 import { showError } from "@/lib/toast-error";
 import { Fingerprint, Plus } from "lucide-react";
 
-export type PasskeyRow = { id: string; label: string; added: string | null };
+export type PasskeyRow = { id: string; label: string; added: Date | null };
 /** A passkey change; `rowId` shows its password step in that passkey's row. */
 type Action = {
   label: string;
@@ -210,7 +211,7 @@ export function PasskeySection({
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{pk.label}</p>
                       {pk.added && (
-                        <p className="text-xs text-muted-foreground">Added {pk.added}</p>
+                        <p className="text-xs text-muted-foreground">Added <LocalTime date={pk.added} dateOnly /></p>
                       )}
                     </div>
                     <Button

@@ -62,6 +62,7 @@ export async function createDeliveryFixture(
   const message = await prisma.message.create({
     data: {
       webhookId: webhook.id,
+      organizationId: orgId,
       title: options.messageTitle ?? "Hello",
       message: options.messageBody ?? "World",
     },

@@ -18,29 +18,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { getChannelMeta } from "@/channels/meta";
 import { ChannelIcon } from "@/components/channel-icons";
 import { BellOff } from "lucide-react";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
 import { unwrap } from "@/lib/action-result";
 import type { ChannelOption } from "@/channels/types";
-
-const typeLabels: Record<string, string> = {
-  telegram: "Telegram",
-  discord: "Discord",
-  slack: "Slack",
-  "microsoft-teams": "Teams",
-  "google-chat": "Google Chat",
-  matrix: "Matrix",
-  mattermost: "Mattermost",
-  webhook: "Webhook",
-  ntfy: "ntfy",
-  pushover: "Pushover",
-  gotify: "Gotify",
-  twilio: "SMS",
-  email: "Email",
-  sse: "SSE",
-};
 
 export function SettingsForm({
   currentFailureNotificationChannelId,
@@ -92,7 +76,7 @@ export function SettingsForm({
                   <span className="flex items-center gap-2">
                     <ChannelIcon icon={selectedChannel.type} className="h-4 w-4 shrink-0" />
                     <span className="truncate">{selectedChannel.name}</span>
-                    <span className="text-muted-foreground">{typeLabels[selectedChannel.type] ?? selectedChannel.type}</span>
+                    <span className="text-muted-foreground">{getChannelMeta(selectedChannel.type)?.displayName ?? selectedChannel.type}</span>
                   </span>
                 ) : (
                   <span className="flex items-center gap-2 text-muted-foreground">
@@ -114,7 +98,7 @@ export function SettingsForm({
                   <span className="flex items-center gap-2">
                     <ChannelIcon icon={ch.type} className="h-4 w-4 shrink-0" />
                     <span className="truncate">{ch.name}</span>
-                    <span className="text-muted-foreground text-xs">{typeLabels[ch.type] ?? ch.type}</span>
+                    <span className="text-muted-foreground text-xs">{getChannelMeta(ch.type)?.displayName ?? ch.type}</span>
                   </span>
                 </SelectItem>
               ))}

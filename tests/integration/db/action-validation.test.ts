@@ -2,9 +2,9 @@ import { nanoid } from "nanoid";
 import { describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/db";
 
-const auth = vi.hoisted(() => ({ orgId: "" }));
+const auth = vi.hoisted(() => ({ orgId: "", userId: "usr_validation" }));
 vi.mock("@/lib/auth/server", () => ({
-  requireAdminOrOwner: async () => ({ orgId: auth.orgId }),
+  requireAdminOrOwner: async () => ({ orgId: auth.orgId, session: { user: { id: auth.userId } } }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
@@ -13,6 +13,11 @@ import { unwrap } from "@/lib/action-result";
 import { createChannel } from "@/app/(dashboard)/channels/actions";
 
 async function org() {
+  await prisma.user.upsert({
+    where: { id: auth.userId },
+    update: {},
+    create: { id: auth.userId, email: `${auth.userId}@example.com`, name: "Actor" },
+  });
   auth.orgId = `org_${nanoid(10)}`;
   await prisma.organization.create({ data: { id: auth.orgId, name: "Validation org" } });
 }

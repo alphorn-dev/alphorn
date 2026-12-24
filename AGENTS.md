@@ -1,6 +1,6 @@
 # Alphorn
 
-Self-hostable notification router. Receives webhooks (generic, GitHub App, known sources), filters them with a rule DSL and delivers to 24 channels (Slack, Discord, Email, Telegram, etc.) via a Postgres-backed job queue. Hosted SaaS at app.alphorn.dev, AGPL for self-hosters.
+Self-hostable notification router. Receives webhooks (generic, GitHub App, known sources), filters them with a rule DSL and delivers to 25 channels (Slack, Discord, Email, Telegram, etc.) via a Postgres-backed job queue. Hosted SaaS at app.alphorn.dev, AGPL for self-hosters.
 
 ## Stack
 
@@ -24,13 +24,13 @@ Always `pnpm` (version pinned in `packageManager`, also in the `Dockerfile`), ne
 - `pnpm db:deploy` - apply migrations only (CI, Docker entrypoint runs it on every start). **Never `pnpm db:push`** against shared or production DBs. `db:seed` has no seed configured.
 - `pnpm build:worker` / `pnpm build:otel` - esbuild bundles to `worker.mjs` / `otel.mjs` (gitignored, built in the Dockerfile).
 - `pnpm dlx shadcn@latest add <component>` - add a UI component to `src/components/ui/`.
-- `pnpm reset-2fa` - admin script to clear a locked-out user's second factor. `pnpm release X.Y.Z` - cut a release (see Changelog below).
+- `pnpm reset-2fa` - admin script to clear a locked-out user's second factor. `pnpm release X.Y.Z` - cut a release (`RELEASING.md`).
 
 ## Design Principles
 
 - **Scalable**: multiple web and worker instances run behind a load balancer. All shared state lives in PostgreSQL or S3-compatible storage, never the local filesystem or process memory (caches must be invalidatable across instances, see `webhook-cache.ts`).
 - **Self-hostable**: minimize external dependencies; only standard infra users can run themselves (Postgres, MinIO for S3). Every integration (SMTP, Sentry, OTel, Pulseward, Paddle, GitHub App, OAuth) must stay optional and off when unconfigured.
-- **Hosted vs self-hosted**: `isHostedAlphorn()` (`src/lib/is-hosted.ts`, host header check) gates SaaS-only behavior. Billing, plan limits and per-plan retention only apply when hosted; self-hosted has no billing and the retention sweep is disabled.
+- **Hosted vs self-hosted**: `isHostedAlphorn()` (`src/lib/is-hosted.ts`, host header check) gates SaaS-only behavior. Billing, plan limits and per-plan retention only apply when hosted; self-hosted has no billing and keeps messages forever unless `MESSAGE_RETENTION_DAYS` is set. Audit log and operator log rows are the exception: deleted after a fixed 365 days on hosted and self-hosted alike (`src/worker/retention.ts`).
 
 ## Security boundaries handled outside the app
 
@@ -63,7 +63,9 @@ Legal docs and marketing/docs content live on alphorn.dev, not in-repo; sign-in/
 - **Always use shadcn/ui components** from `@/components/ui/`. Tailwind utilities only (no CSS modules, no styled-components). Colors via the CSS variables in `src/app/globals.css` (primary teal, OKLCH hue 175; semantic `success` / `warning` / `info` / `destructive`), never hardcoded values; support `dark:` (next-themes).
 - **Brand**: always "Alphorn" (never "ALPHORN", "AlpHorn", or lowercase in prose). See `docs/brand.md`.
 - **Server Actions**: co-located `actions.ts` with `"use server"`. **Always start with the strictest auth helper** from `src/lib/auth/server.ts`: `requireAdminOrOwner()` for mutations of project data (webhooks, channels, settings, billing), `requireOrgSession()` for reads, `requireSession()` for user-only actions. Never use `getSession()` for access checks: `requireSession()` also enforces the second-factor policy.
-- **Tenant scoping**: every query on project data filters by the `orgId` returned from the auth helper (`where: { id, organizationId: orgId }`), never by an id from the client alone. `Webhook` and `Channel` are soft-deleted: add `deletedAt: null` to reads.
+- **Tenant scoping**: every query on project data filters by the `orgId` returned from the auth helper (`where: { id, organizationId: orgId }`), never by an id from the client alone. `Webhook` and `Channel` are soft-deleted: add `deletedAt: null` to reads. **Only exception**: the instance-admin queries in `src/lib/admin/` are deliberately unscoped (cross-tenant). They are imported only from `src/app/admin/` and `scripts/reset-second-factor.ts`, every admin page and action starts with `requireInstanceAdmin()`, and nowhere else may a query on project data skip the `orgId`.
+- **Audit log**: every mutation of project data (webhooks, channels, settings, members, billing, admin changes) calls `recordAudit()` from `src/lib/audit.ts` after the change succeeded, exactly once per change. Never put channel config values, keys, tokens or payload data into `metadata`.
+- **Operator log**: every instance-admin mutation in `src/lib/admin/mutations.ts` also writes one `AdminAction` row (who did what to which project or user): project changes via `recordAdminAction()` after the change, user-level actions (lock, 2FA reset, sign-out, verify email) via `userAction()` in the same transaction as the change. It is operator-only: read it only from `src/app/admin/`, never show it to tenants.
 - **Rate limiting**: use `enforceRateLimit()` from `@/lib/rate-limit` (Postgres-backed, works across instances) for sensitive user actions. Client IP comes from `src/lib/http/client-ip.ts` (honors `TRUSTED_PROXIES`); do not read `x-forwarded-for` directly.
 - **State**: React hooks + Next.js patterns. No Redux/Zustand. **Forms**: controlled inputs + Zod.
 - **Toasts**: Sonner; for errors use `showError(err, fallback)` from `@/lib/toast-error`.

@@ -11,9 +11,9 @@ process.env.GITHUB_APP_CLIENT_SECRET = "test_client_secret";
 process.env.GITHUB_APP_WEBHOOK_SECRET = SECRET;
 process.env.BETTER_AUTH_URL = "https://app.test";
 
-const auth = vi.hoisted(() => ({ orgId: "" }));
+const auth = vi.hoisted(() => ({ orgId: "", userId: "usr_github" }));
 vi.mock("@/lib/auth/server", () => ({
-  requireAdminOrOwner: async () => ({ orgId: auth.orgId }),
+  requireAdminOrOwner: async () => ({ orgId: auth.orgId, session: { user: { id: auth.userId } } }),
 }));
 
 import { GET as callback } from "@/app/api/github/callback/route";
@@ -123,6 +123,7 @@ const prOpened = (installationId: number) => ({
 });
 
 beforeEach(async () => {
+  await prisma.user.create({ data: { id: auth.userId, email: `${auth.userId}@example.com`, name: "Actor" } });
   auth.orgId = await newOrg();
 });
 
@@ -349,10 +350,18 @@ describe("GitHub webhook endpoint", () => {
   it("stops delivering while suspended and removes the webhook on uninstall", async () => {
     const link = await connected(103);
 
+    const audit = async () =>
+      (await prisma.auditLog.findMany({ where: { organizationId: auth.orgId, action: { startsWith: "github." } }, orderBy: { id: "asc" } }))
+        .map((r) => `${r.action} ${r.actorLabel} ${r.targetId}`)
+        .filter((r) => !r.startsWith("github.connect"));
+
     await deliver("installation", { action: "suspend", installation: { id: 103 } });
+    await deliver("installation", { action: "suspend", installation: { id: 103 } }); // redelivery
     expect((await deliver("pull_request", prOpened(103))).status).toBe(202);
+    expect(await audit()).toEqual([`github.suspend GitHub ${link.webhookId}`]);
     await deliver("installation", { action: "unsuspend", installation: { id: 103 } });
     expect((await deliver("pull_request", prOpened(103))).status).toBe(201);
+    expect(await audit()).toEqual([`github.suspend GitHub ${link.webhookId}`, `github.unsuspend GitHub ${link.webhookId}`]);
 
     await deliver("installation", { action: "deleted", installation: { id: 103 } });
     expect(await prisma.githubInstallation.count()).toBe(0);

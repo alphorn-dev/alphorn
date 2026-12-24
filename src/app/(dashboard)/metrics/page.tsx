@@ -70,7 +70,7 @@ export default async function MetricsPage({
             <Percent className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <p className="text-3xl font-bold tabular-nums">{metrics.deliveryRate}%</p>
+            <p className="text-3xl font-bold tabular-nums">{metrics.deliveryRate !== null ? `${metrics.deliveryRate}%` : "-"}</p>
           </CardContent>
         </Card>
         <Card>
@@ -119,7 +119,7 @@ export default async function MetricsPage({
         </Card>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Queue Depth</CardDescription>
+            <CardDescription>Queue Depth (now)</CardDescription>
             <Layers className="h-4 w-4 text-info" />
           </CardHeader>
           <CardContent>

@@ -7,27 +7,12 @@ import {
   lines,
   list,
   tags,
+  formatMinorUnits,
   MAX_LIST_ITEMS,
   type AutoSource,
   type Body,
   type AutoResult,
 } from "./util";
-
-// Paddle amounts are strings in the currency's minor unit (cents, or whole yen).
-function formatAmount(minor: string, currency: string): string {
-  const amount = Number(minor);
-  try {
-    const formatter = new Intl.NumberFormat("en", {
-      style: "currency",
-      currency: currency.toUpperCase(),
-    });
-    const digits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
-    return formatter.format(amount / 10 ** digits);
-  } catch {
-    // Unknown ISO code from an untrusted payload.
-    return `${minor} ${currency}`;
-  }
-}
 
 function paddle(body: Body): AutoResult {
   const eventType = str(body, "event_type");
@@ -36,7 +21,7 @@ function paddle(body: Body): AutoResult {
 
   const total = str(data, "details.totals.total");
   const currency = str(data, "currency_code") || str(data, "details.totals.currency_code");
-  const amount = /^-?\d+$/.test(total) && currency ? formatAmount(total, currency) : "";
+  const amount = /^-?\d+$/.test(total) && currency ? formatMinorUnits(Number(total), currency) : "";
 
   const items = list(data, "items")
     .slice(0, MAX_LIST_ITEMS)

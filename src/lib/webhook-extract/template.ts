@@ -5,8 +5,9 @@
  */
 
 import { resolvePath } from "@/lib/safe-path";
+import { cut } from "./sources/util";
 
-const PLACEHOLDER = /\{(\$?[a-zA-Z0-9_.]+)\}/g;
+const PLACEHOLDER = /\{(\$?[a-zA-Z0-9_.-]+)\}/g;
 
 /** Output cap: the message limit, the largest field a template feeds. */
 export const TEMPLATE_OUTPUT_MAX = 4000;
@@ -36,5 +37,5 @@ export function resolveTemplate(
     out += render(resolvePath(context, match[1])).slice(0, maxLength - out.length);
   }
   out += template.slice(last);
-  return out.slice(0, maxLength);
+  return cut(out, maxLength);
 }

@@ -19,7 +19,7 @@ import { DataTable, dataTableColumns } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -93,6 +93,8 @@ export function MembersSection({
   const [inviting, setInviting] = useState(false);
   const [linkRole, setLinkRole] = useState("member");
   const [generatingLink, setGeneratingLink] = useState(false);
+  // The new link when it could not be copied, to copy by hand.
+  const [uncopiedLink, setUncopiedLink] = useState("");
 
   useEffect(() => {
     loadData();
@@ -168,8 +170,10 @@ export function MembersSection({
     setGeneratingLink(true);
     try {
       const link = unwrap(await createInviteLink(linkRole));
-      await navigator.clipboard.writeText(link);
-      toast.success("Invite link created and copied to clipboard");
+      // Browsers offer no clipboard on plain HTTP.
+      const copied = await navigator.clipboard?.writeText(link).then(() => true, () => false);
+      setUncopiedLink(copied ? "" : link);
+      toast.success(copied ? "Invite link created and copied to clipboard" : "Invite link created");
       await loadData();
     } catch (err) {
       showError(err, "Failed to create link");
@@ -182,6 +186,7 @@ export function MembersSection({
     try {
       unwrap(await revokeInviteLink(id));
       toast.success("Invite link revoked");
+      setUncopiedLink("");
       await loadData();
     } catch (err) {
       showError(err, "Failed to revoke");
@@ -216,6 +221,14 @@ export function MembersSection({
           {generatingLink ? "Generating..." : "Create link"}
         </Button>
       </div>
+      {uncopiedLink && (
+        <Input
+          readOnly
+          value={uncopiedLink}
+          aria-label="New invite link"
+          onFocus={(e) => e.target.select()}
+        />
+      )}
       <p className="text-xs text-muted-foreground">
         Single-use. Links expire after 7 days.
       </p>
@@ -342,7 +355,7 @@ export function MembersSection({
       {invitations.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>Pending Invitations</CardTitle>
+            <CardTitle>Invitations</CardTitle>
           </CardHeader>
           <CardContent>
             <Table>
@@ -350,6 +363,7 @@ export function MembersSection({
                 <TableRow>
                   <TableHead>Email</TableHead>
                   <TableHead>Role</TableHead>
+                  <TableHead>Status</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -359,6 +373,13 @@ export function MembersSection({
                     <TableCell>{inv.email}</TableCell>
                     <TableCell>
                       <Badge variant="secondary">{inv.role || "member"}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      {new Date(inv.expiresAt) < new Date() ? (
+                        <Badge variant="secondary">Expired</Badge>
+                      ) : (
+                        <Badge variant="default">Pending</Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button
@@ -471,7 +492,7 @@ export function MembersSection({
                         )}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {formatDate(link.createdAt)}
+                        <LocalTime date={link.createdAt} dateOnly />
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">

@@ -58,11 +58,11 @@ describe("validateEmailChangeRequest", () => {
     expect(result).toEqual({ ok: false, reason: "same_email" });
   });
 
-  it("rejects when the new email is already taken by another user", async () => {
+  it("does not tell that the new email belongs to another user", async () => {
     const { userId } = await createCredentialUser("dave@example.com", "password123!");
     await createCredentialUser("eve@example.com", "password123!");
     const result = await validateEmailChangeRequest(userId, "dave@example.com", "password123!", "eve@example.com");
-    expect(result).toEqual({ ok: false, reason: "email_taken" });
+    expect(result).toEqual({ ok: true });
   });
 
   it("rejects when the user has no credential account (SSO-only)", async () => {

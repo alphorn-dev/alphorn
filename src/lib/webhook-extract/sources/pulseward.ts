@@ -5,6 +5,7 @@
 
 import {
   list,
+  listTags,
   lookup,
   num,
   str,
@@ -48,7 +49,7 @@ function pulseward(body: Body, headers: Record<string, string>): AutoResult {
         ? Math.round(priority)
         : (lookup(SEVERITY_PRIORITY, severity) ?? null),
     tags: native.length
-      ? tags(...native)
+      ? listTags(native.filter(Boolean))
       : tags(
           "pulseward",
           sender && `source:${sender}`,

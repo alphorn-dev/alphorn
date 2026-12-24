@@ -31,6 +31,7 @@ export function ChangePasswordCard() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [saving, setSaving] = useState(false);
+  const router = useRouter();
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
@@ -49,7 +50,8 @@ export function ChangePasswordCard() {
         showError(error, "Failed to change password");
         return;
       }
-      toast.success("Password changed");
+      toast.success("Password changed. Other devices are signed out.");
+      router.refresh();
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -62,7 +64,7 @@ export function ChangePasswordCard() {
     <Card>
       <CardHeader>
         <CardTitle>Change Password</CardTitle>
-        <CardDescription>Update your password.</CardDescription>
+        <CardDescription>Update your password. This signs you out on all other devices.</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleChangePassword} className="space-y-4">

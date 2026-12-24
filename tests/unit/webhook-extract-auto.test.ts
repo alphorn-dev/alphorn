@@ -278,3 +278,49 @@ describe("extractAuto: Alchemy", () => {
     ).not.toThrow();
   });
 });
+
+describe("known source without detail text", () => {
+  const templates = { titleTemplate: null, messageTemplate: null, tagsTemplate: null, priorityTemplate: null };
+  const extract = (body: Record<string, unknown>, headers: Record<string, string>, source: string | null = null) =>
+    extractFromPayload({ body, headers, mode: "auto", source, templates });
+  const customer = { id: 1, email: "alice@example.com", phone: "+15555550100", default_address: { city: "Springfield" } };
+  const shopifyHeaders = { "x-shopify-topic": "customers/create", "x-shopify-shop-domain": "example.myshopify.com" };
+  const row = { type: "INSERT", schema: "public", table: "leads", record: { email: "alice@example.com" }, old_record: null };
+
+  it.each([
+    ["Shopify customer", customer, shopifyHeaders, "Shopify: customers create"],
+    ["Supabase row without an id", row, {}, "INSERT on public.leads"],
+    [
+      "GitHub branch deletion",
+      { ref: "refs/heads/old", deleted: true, repository, pusher: { name: "octo" } },
+      gh("push"),
+      "[acme/api] octo deleted branch old",
+    ],
+    ["Sonarr test", { eventType: "Test", instanceName: "Sonarr", series: { title: "Test" } }, {}, "Sonarr test notification"],
+    [
+      "Datadog event with a blank body",
+      { title: "Deploy", body: "%%%\n \n%%%", event_type: "x", last_updated: "1", org: { id: "1" } },
+      {},
+      "Deploy",
+    ],
+  ])("never sends the payload: %s", (name, body, headers, title) => {
+    const message = name.startsWith("Supabase") ? "Columns: email" : "No further details.";
+    expect(extract(body, headers as Record<string, string>)).toMatchObject({ title, message });
+  });
+
+  it("applies to a source chosen on the webhook, also when the payload looks like Slack", () => {
+    expect(extract(customer, shopifyHeaders, "shopify").message).toBe("No further details.");
+    const body = { ...customer, text: "from Slack" };
+    const fallback = { title: null, message: "from Slack" };
+    expect(
+      extractFromPayload({ body, headers: shopifyHeaders, mode: "auto", source: "shopify", templates, fallback }).message
+    ).toBe("No further details.");
+  });
+
+  it("keeps the JSON fallback when the chosen source does not match, and in the other modes", () => {
+    expect(extract({ unrelated: 42 }, {}, "shopify").message).toContain('"unrelated": 42');
+    for (const mode of ["none", "template"] as const) {
+      expect(extractFromPayload({ body: row, headers: {}, mode, templates }).message).toContain('"table": "leads"');
+    }
+  });
+});

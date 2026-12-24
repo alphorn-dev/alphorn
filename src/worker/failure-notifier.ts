@@ -1,83 +1,56 @@
 import { prisma } from "@/lib/db";
-import { getChannel } from "@/channels";
+import { getQueue } from "@/lib/queue";
 import { logger as rootLogger } from "@/lib/logger";
-import { errorLogFields, isExternalDeliveryError } from "@/channels/errors";
-import { decryptJson } from "@/lib/crypto/secrets";
 
-/**
- * The failed delivery, already loaded by the caller with its channel and the
- * message's webhook name. Passed in to avoid a redundant refetch.
- */
-export interface FailedDelivery {
-  id: string;
+export const FAILURE_ALERT_QUEUE = "failure-alert";
+
+// At most one alert per failed channel in each of these (clock-aligned) windows. The first failure
+// alerts at once, the ones after it share one alert at the start of the next window.
+const ALERT_WINDOW_SECONDS = 15 * 60;
+
+/** Ids only: channel configs and provider errors stay out of the job table. */
+export interface FailureAlertJobData {
+  /** Identifies this alert through every retry and reschedule, so providers can drop repeats. */
+  alertId: string;
+  /** The channel whose deliveries failed. */
   channelId: string;
-  attempts: number;
-  lastError: string | null;
-  channel: { name: string; type: string; organizationId: string };
-  message: { title: string | null; webhook: { name: string } };
+  /** The alert covers every failure since then (ISO time). */
+  since: string;
+  /** Send slot already reserved for this job, in ms. */
+  slot?: number;
+  /** How often the alert channel answered 429 so far. */
+  rateLimited?: number;
+}
+
+/** The project's failure notification channel, null when none is set or `channelId` is that channel. */
+export async function findFailureChannelId(channelId: string): Promise<string | null> {
+  const channel = await prisma.channel.findFirst({
+    where: { id: channelId, deletedAt: null },
+    select: { organization: { select: { settings: { select: { failureNotificationChannelId: true } } } } },
+  });
+  const id = channel?.organization.settings?.failureNotificationChannelId ?? null;
+  return id === channelId ? null : id;
 }
 
 /**
- * Check if the organization has a failure notification channel configured.
- * If so, send a failure alert.
+ * Queue an alert for deliveries of `channelId` that failed for good at or after `since`, if the
+ * project has a failure notification channel. Never throws: the failure is already recorded.
  */
-export async function notifyFailure(delivery: FailedDelivery): Promise<void> {
-  const logger = rootLogger.child({ component: "worker", deliveryId: delivery.id });
-
-  const orgId = delivery.channel.organizationId;
-  // Set once the failure channel is known, for the catch's log context.
-  let failureChannel: { id: string; type: string } | undefined;
-
+export async function notifyFailure(channelId: string, since: Date): Promise<void> {
   try {
-    const settings = await prisma.organizationSettings.findUnique({
-      where: { organizationId: orgId },
+    const failureChannelId = await findFailureChannelId(channelId);
+    if (!failureChannelId) return;
+
+    const queue = await getQueue();
+    const data: FailureAlertJobData = { alertId: `alert-${crypto.randomUUID()}`, channelId, since: since.toISOString() };
+    // Null (nothing inserted) when the next window's alert is already queued: it will count this one.
+    await queue.send(FAILURE_ALERT_QUEUE, data, {
+      singletonKey: channelId,
+      singletonSeconds: ALERT_WINDOW_SECONDS,
+      singletonNextSlot: true,
+      group: { id: failureChannelId },
     });
-
-    if (!settings?.failureNotificationChannelId) {
-      logger.debug({ organizationId: orgId }, "No failure notification channel configured");
-      return;
-    }
-
-    // Don't create infinite loops - skip if the failure channel is the same as the failed channel
-    if (settings.failureNotificationChannelId === delivery.channelId) return;
-
-    const channel = await prisma.channel.findUnique({
-      where: { id: settings.failureNotificationChannelId },
-    });
-
-    if (!channel || !channel.enabled || channel.deletedAt) return;
-    failureChannel = channel;
-
-    const handler = getChannel(channel.type);
-    if (!handler) return;
-
-    // Parse first so the failure channel gets the same Zod defaults/coercion
-    // every other send path applies (mirrors deliver.ts). A parse failure or
-    // unknown handler is swallowed by the catch - a broken failure channel
-    // must not crash the delivery that triggered this notification.
-    const config = handler.configSchema.parse(decryptJson(channel.config));
-    await handler.send(config, {
-      title: "Delivery failed",
-      message: [
-        `Webhook: ${delivery.message.webhook.name}`,
-        `Channel: ${delivery.channel.name} (${delivery.channel.type})`,
-        ...(delivery.message.title ? [`Message: ${delivery.message.title}`] : []),
-        `Error: ${delivery.lastError || "Unknown"}`,
-        `Attempts: ${delivery.attempts}`,
-      ].join("\n"),
-    }, {
-      channelId: channel.id,
-      channelPublicId: channel.publicId,
-      deliveryId: delivery.id,
-    });
-    logger.info(
-      { failureChannelId: failureChannel.id, failureChannelType: failureChannel.type },
-      "Failure notification sent"
-    );
   } catch (err) {
-    // Silently fail - we don't want failure notifications to cause more failures
-    // Target-side failures log at info like deliver.ts; database errors and bugs stay loud.
-    const external = isExternalDeliveryError(err);
-    logger[external ? "info" : "error"]({ ...errorLogFields(err), ...(!external && { err }), failureChannelId: failureChannel?.id, failureChannelType: failureChannel?.type }, "Failed to send failure notification");
+    rootLogger.error({ err, component: "worker", channelId }, "Failed to queue failure notification");
   }
 }

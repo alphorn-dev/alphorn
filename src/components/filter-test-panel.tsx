@@ -68,18 +68,22 @@ export function FilterTestPanel({ filter }: FilterTestPanelProps) {
   const [message, setMessage] = useState("This is a test message");
   const [tags, setTags] = useState("production");
   const [payload, setPayload] = useState('{"environment": "production"}');
+  const [payloadError, setPayloadError] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
 
   if (!filter) return null;
 
   function runTest() {
     if (!filter) return;
-    let parsedPayload: unknown = {};
+    let parsedPayload: unknown;
     try {
-      parsedPayload = JSON.parse(payload);
+      parsedPayload = JSON.parse(payload.trim() || "{}");
     } catch {
-      // keep as empty object
+      setPayloadError(true);
+      setResult(null);
+      return;
     }
+    setPayloadError(false);
 
     const msg: FilterMessage = {
       title,
@@ -123,7 +127,16 @@ export function FilterTestPanel({ filter }: FilterTestPanelProps) {
       </button>
 
       {expanded && (
-        <div className="space-y-3 rounded-lg bg-muted/30 p-3">
+        <div
+          className="space-y-3 rounded-lg bg-muted/30 p-3"
+          onKeyDown={(e) => {
+            // Enter runs the test instead of submitting the webhook form around this panel.
+            if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+              e.preventDefault();
+              runTest();
+            }
+          }}
+        >
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="test-title">Title</Label>
@@ -176,13 +189,23 @@ export function FilterTestPanel({ filter }: FilterTestPanelProps) {
             <Textarea
               id="test-payload"
               value={payload}
-              onChange={(e) => setPayload(e.target.value)}
+              onChange={(e) => {
+                setPayload(e.target.value);
+                setPayloadError(false);
+              }}
               rows={3}
               className="font-mono text-sm"
+              aria-invalid={payloadError}
+              aria-describedby={payloadError ? "test-payload-error" : undefined}
             />
+            {payloadError && (
+              <p id="test-payload-error" role="alert" className="text-xs text-destructive">
+                The payload is not valid JSON.
+              </p>
+            )}
           </div>
 
-          <Button onClick={runTest} size="sm">
+          <Button type="button" onClick={runTest} size="sm">
             Run test
           </Button>
 

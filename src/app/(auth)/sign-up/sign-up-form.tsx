@@ -71,7 +71,7 @@ export function SignUpForm({
   const searchParams = useSearchParams();
   const redirectParam = searchParams.get("redirect");
   const redirectTo = redirectParam ? sanitizeRedirect(redirectParam) : null;
-  const hasInvite = redirectTo?.startsWith("/invite/");
+  const hasInvite = redirectTo?.startsWith("/invite/") || redirectTo?.startsWith("/accept-invitation/");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -95,6 +95,8 @@ export function SignUpForm({
       name,
       email,
       password,
+      // Where the link in the verification email leads.
+      callbackURL: redirectTo || "/",
     });
 
     if (error) {
@@ -210,6 +212,7 @@ export function SignUpForm({
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
+              maxLength={100}
               disabled={loading}
             />
           </div>

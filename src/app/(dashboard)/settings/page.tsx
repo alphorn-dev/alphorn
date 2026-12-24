@@ -39,6 +39,8 @@ export default async function SettingsPage() {
       </p>
 
       <SettingsTabs
+        // Remount on a project switch: the forms hold the project's values in state.
+        key={session.session.activeOrganizationId}
         projectName={projectName ?? ""}
         failureNotificationChannelId={settings?.failureNotificationChannelId || null}
         channels={channels.map((c) => ({

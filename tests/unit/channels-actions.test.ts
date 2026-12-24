@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const model = () => ({
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     prisma: {
       channel: model(),
       webhookChannel: model(),
+      organizationSettings: { findUnique: vi.fn() },
       $transaction: vi.fn(),
     },
   };
@@ -28,13 +29,15 @@ vi.mock("@/lib/auth/server", () => {
     requireAdminOrOwner: vi.fn(async () => ({ session, orgId: "org1" })),
   };
 });
-vi.mock("@/lib/security", () => ({ reportAdminAction: vi.fn() }));
+vi.mock("@/lib/audit", () => ({ recordAudit: vi.fn() }));
 vi.mock("@/lib/billing/subscription", () => ({ getOrgLimits: vi.fn(async () => null) }));
+vi.mock("@/lib/rate-limit", () => ({ enforceRateLimit: vi.fn(), RateLimitError: class extends Error {} }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import {
   deleteChannel,
   getChannelById,
+  getSseConnectionCount,
   regenerateChannelPublicId,
   testChannel,
   testChannelConfig,
@@ -118,5 +121,47 @@ describe("testChannelConfig", () => {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("getSseConnectionCount", () => {
+  const stubServer = (respond: () => Promise<Response>) => {
+    vi.stubEnv("SSE_MODE", "standalone");
+    vi.stubEnv("SSE_SERVER_URL", "http://sse:4000");
+    vi.stubEnv("SSE_INTERNAL_SECRET", "s3cret");
+    const fetchMock = vi.fn(respond);
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  beforeEach(() => mocks.prisma.channel.findFirst.mockResolvedValue({ id: "ch1", publicId: "pub" }));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("asks the standalone SSE server", async () => {
+    const fetchMock = stubServer(async () => Response.json({ count: 3 }));
+    expect(await getSseConnectionCount("ch1")).toEqual({ count: 3, thisInstanceOnly: false });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://sse:4000/connections/pub",
+      expect.objectContaining({ headers: { Authorization: "Bearer s3cret" } }),
+    );
+  });
+
+  it("returns null instead of a wrong 0 when the standalone server cannot be asked", async () => {
+    stubServer(async () => new Response("Not found", { status: 404 }));
+    expect(await getSseConnectionCount("ch1")).toBeNull();
+    stubServer(async () => {
+      throw new TypeError("fetch failed");
+    });
+    expect(await getSseConnectionCount("ch1")).toBeNull();
+    vi.stubEnv("SSE_SERVER_URL", "");
+    expect(await getSseConnectionCount("ch1")).toBeNull();
+  });
+
+  it("marks the in-process count as this instance's", async () => {
+    vi.stubEnv("SSE_MODE", "");
+    expect(await getSseConnectionCount("ch1")).toEqual({ count: 0, thisInstanceOnly: true });
   });
 });

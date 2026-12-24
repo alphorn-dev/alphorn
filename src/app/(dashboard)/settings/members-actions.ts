@@ -2,7 +2,8 @@
 
 import { prisma } from "@/lib/db";
 import { requireAdminOrOwner } from "@/lib/auth/server";
-import { reportAdminAction } from "@/lib/security";
+import { exceedsFreeProjectLimit, lockOwnedProjects, NEW_OWNER_AT_LIMIT } from "@/lib/auth/free-project-limit";
+import { recordAudit } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
@@ -120,7 +121,7 @@ export async function cancelInvitation(invitationId: string): Promise<ActionResu
 export async function getInviteLinks() {
   const { orgId } = await requireAdminOrOwner();
 
-  return prisma.inviteLink.findMany({
+  const links = await prisma.inviteLink.findMany({
     where: { organizationId: orgId },
     include: {
       usedByUser: { select: { name: true, email: true } },
@@ -128,6 +129,8 @@ export async function getInviteLinks() {
     },
     orderBy: { createdAt: "desc" },
   });
+  // Only an unused link is shown with its URL.
+  return links.map((link) => ({ ...link, token: link.usedAt ? "" : link.token }));
 }
 
 export async function createInviteLink(roleArg: string): Promise<ActionResult<string>> {
@@ -138,7 +141,7 @@ export async function createInviteLink(roleArg: string): Promise<ActionResult<st
     const token = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
-    await prisma.inviteLink.create({
+    const link = await prisma.inviteLink.create({
       data: {
         token,
         organizationId: orgId,
@@ -148,7 +151,14 @@ export async function createInviteLink(roleArg: string): Promise<ActionResult<st
       },
     });
 
-    void reportAdminAction(session.user.id, "invite_link.create", `organization:${orgId}`);
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "invite_link.create",
+      target: { type: "invite_link", id: link.id },
+      metadata: { role },
+      pulseward: { target: `organization:${orgId}` },
+    });
     revalidatePath("/settings");
 
     const baseUrl = process.env.BETTER_AUTH_URL || "http://localhost:3000";
@@ -200,6 +210,7 @@ export async function transferOwnership(memberId: string): Promise<ActionResult>
 
     const targetMember = await prisma.member.findFirst({
       where: { id: memberId, organizationId: orgId },
+      include: { user: { select: { name: true } } },
     });
     if (!targetMember) throw new UserError("Member not found");
 
@@ -207,23 +218,28 @@ export async function transferOwnership(memberId: string): Promise<ActionResult>
       throw new UserError("Cannot transfer ownership to yourself");
     }
 
-    await authApi(auth.api.updateMemberRole({
-      headers: await headers(),
-      body: {
-        organizationId: orgId,
-        memberId: targetMember.id,
-        role: "owner",
-      },
-    }));
-
-    await authApi(auth.api.updateMemberRole({
-      headers: await headers(),
-      body: {
-        organizationId: orgId,
-        memberId: callerMember.id,
-        role: "admin",
-      },
-    }));
+    // One transaction (no window with two owners or none) and one audit row; Better Auth's
+    // update-member-role would write a role row per call.
+    await prisma.$transaction(async (tx) => {
+      await lockOwnedProjects(tx, targetMember.userId);
+      if (await exceedsFreeProjectLimit(targetMember.userId, orgId, tx)) throw new UserError(NEW_OWNER_AT_LIMIT);
+      // Only while still an owner: of two transfers in parallel, the second one ends here.
+      const { count } = await tx.member.updateMany({
+        where: { id: callerMember.id, role: "owner" },
+        data: { role: "admin" },
+      });
+      if (count === 0) throw new UserError("Only owners can transfer ownership");
+      await tx.member.update({ where: { id: targetMember.id }, data: { role: "owner" } });
+    });
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "ownership.transfer",
+      target: { type: "user", id: targetMember.userId, name: targetMember.user.name },
+      severity: "high",
+      // The event the first of the two former update-member-role calls sent (new owner).
+      pulseward: { action: "update-member-role", target: `organization:${orgId}`, attributes: { role: "owner" } },
+    });
 
     revalidatePath("/settings");
   });
@@ -240,7 +256,14 @@ export async function revokeInviteLink(id: string): Promise<ActionResult> {
     if (!link) throw new UserError("Invite link not found");
 
     await prisma.inviteLink.delete({ where: { id: link.id } });
-    void reportAdminAction(session.user.id, "invite_link.revoke", `organization:${orgId}`);
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: session.user.id },
+      action: "invite_link.revoke",
+      target: { type: "invite_link", id: link.id },
+      metadata: { role: link.role },
+      pulseward: { target: `organization:${orgId}` },
+    });
     revalidatePath("/settings");
   });
 }

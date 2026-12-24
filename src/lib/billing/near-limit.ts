@@ -1,0 +1,134 @@
+// Cross-tenant read: projects close to their message quota, for the instance admin overview
+// (src/lib/admin/quota.ts) and the quota warning emails (src/worker/quota-warning.ts). Limit and
+// period come from the same functions the receiver enforces with, so the number matches what a
+// project hits.
+import { prisma } from "@/lib/db";
+import { isBillingEnabled } from "./paddle";
+import { getPlanLimits } from "./plans";
+import {
+  countMessagesInPeriod,
+  effectivePlan,
+  limitsForSubscription,
+  usagePeriodStart,
+} from "./subscription";
+
+// 80 %, in integers so the boundary is exact.
+const isNear = (used: number, limit: number) => used * 5 >= limit * 4;
+// A usage period is the calendar month or a Paddle period, which runs on past its end while a
+// past_due payment is retried, so no fixed span covers every start. Sum over everything the
+// hosted retention sweep keeps (62 days of usage counters, src/worker/retention.ts): an older
+// period start then loses only usage that is deleted anyway.
+const WINDOW_MS = 62 * 24 * 3_600_000;
+
+const SUBSCRIPTION_FIELDS = {
+  plan: true,
+  status: true,
+  currentPeriodStart: true,
+  currentPeriodEnd: true,
+  manualPlanExpiresAt: true,
+  paddleSubscriptionId: true,
+  purchasedPacks: true,
+  overrideMessageLimit: true,
+  overrideWebhookLimit: true,
+  overrideChannelLimit: true,
+  overrideRetentionDays: true,
+} as const;
+
+// A project without a subscription row is on the free plan.
+const FREE = {
+  plan: "free",
+  status: "active",
+  currentPeriodStart: null,
+  currentPeriodEnd: null,
+  manualPlanExpiresAt: null,
+  paddleSubscriptionId: null,
+  purchasedPacks: 0,
+  overrideMessageLimit: null,
+  overrideWebhookLimit: null,
+  overrideChannelLimit: null,
+  overrideRetentionDays: null,
+};
+
+export interface NearLimitProject {
+  id: string;
+  name: string;
+  plan: string;
+  used: number;
+  limit: number;
+  ratio: number;
+  periodStart: Date;
+  periodEnd: Date;
+}
+
+/**
+ * Projects by share of their message quota used in their current period, 80 % and up, highest first.
+ * Empty when billing is off (self-hosted has no limits).
+ *
+ * Shape: one grouped sum over the retained usage window (every period's retained usage lies
+ * inside it, so it is an upper bound) keeps projects that could reach 80 % of the smallest plan, plus projects whose
+ * override is below that plan; one query loads their subscriptions; only candidates whose
+ * upper bound reaches 80 % of their own limit get the exact per-period sum. `maxCandidates`
+ * keeps only the busiest ones.
+ */
+export async function projectsNearLimit(maxCandidates = Infinity): Promise<NearLimitProject[]> {
+  if (!isBillingEnabled()) return [];
+
+  // Free is the smallest plan and the fallback for unknown ones; packs only add to it, so
+  // only an override can go lower.
+  const smallest = getPlanLimits("free").messages;
+  const [busy, overridden] = await Promise.all([
+    prisma.usageCounter.groupBy({
+      by: ["organizationId"],
+      where: { hour: { gte: new Date(Date.now() - WINDOW_MS) } },
+      _sum: { count: true },
+      having: { count: { _sum: { gte: Math.ceil((smallest * 4) / 5) } } },
+      orderBy: { _sum: { count: "desc" } },
+      take: Number.isFinite(maxCandidates) ? maxCandidates : undefined,
+    }),
+    prisma.subscription.findMany({
+      where: { overrideMessageLimit: { gte: 0, lt: smallest } },
+      select: { organizationId: true },
+      take: Number.isFinite(maxCandidates) ? maxCandidates : undefined,
+    }),
+  ]);
+
+  const upperBound = new Map(busy.map((b) => [b.organizationId, b._sum.count ?? 0]));
+  // A project missing from a full candidate list may have been cut, so its bound is unknown.
+  const missing = busy.length < maxCandidates ? Math.ceil((smallest * 4) / 5) - 1 : Infinity;
+  const ids = [...new Set([...upperBound.keys(), ...overridden.map((o) => o.organizationId)])];
+  if (ids.length === 0) return [];
+
+  const orgs = await prisma.organization.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, name: true, subscription: { select: SUBSCRIPTION_FIELDS } },
+  });
+
+  // One after the other: hundreds of queries at once would take the pool from incoming webhooks.
+  const rows: NearLimitProject[] = [];
+  for (const org of orgs) {
+    const sub = org.subscription ?? FREE;
+    const limit = limitsForSubscription(sub).messages;
+    if (limit === null || !isNear(upperBound.get(org.id) ?? missing, limit)) continue;
+
+    const start = usagePeriodStart(sub);
+    const used = await countMessagesInPeriod(org.id, start);
+    if (!isNear(used, limit) || used === 0) continue;
+
+    const paddlePeriod = sub.currentPeriodStart?.getTime() === start.getTime();
+    rows.push({
+      id: org.id,
+      name: org.name,
+      plan: effectivePlan(sub),
+      used,
+      limit,
+      ratio: used / Math.max(limit, 1),
+      periodStart: start,
+      periodEnd:
+        paddlePeriod && sub.currentPeriodEnd
+          ? sub.currentPeriodEnd
+          : new Date(start.getFullYear(), start.getMonth() + 1, 1),
+    });
+  }
+
+  return rows.sort((a, b) => b.ratio - a.ratio);
+}

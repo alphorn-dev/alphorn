@@ -18,7 +18,7 @@ import { WebhookHostHint, webhookConflict as isWebhookConflict } from "@/compone
 const CATEGORIES: Record<string, string[]> = {
   "Chat & Messaging": ["telegram", "discord", "slack", "teams", "google-chat", "matrix", "mattermost", "rocketchat", "zulip"],
   "Push Notifications": ["ntfy", "pushover", "gotify"],
-  "Incident Management": ["pagerduty", "opsgenie"],
+  "Incident Management": ["pagerduty", "jira-service-management", "opsgenie"],
   "Email": ["smtp", "sendgrid", "mailgun"],
   "SMS": ["twilio-sms", "vonage-sms"],
   "AI Agents": ["claude-code-task", "github-issue"],

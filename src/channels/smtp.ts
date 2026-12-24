@@ -3,14 +3,17 @@ import nodemailer from "nodemailer";
 import { registerChannel } from "./registry";
 import { PermanentChannelError } from "./errors";
 import { subjectFallback } from "./subject";
-import { escapeHtml } from "./utils";
+import { escapeHtml, escapeHtmlLines } from "./utils";
 import { meta } from "./smtp.meta";
 
 // EAUTH: credentials rejected. EENVELOPE: invalid from/to address.
 // 5xx SMTP response: hard failure per RFC 5321.
+// 4xx is temporary (greylisting, 454 auth backend down) and retried, also when
+// nodemailer reports it as EAUTH or EENVELOPE.
 function classifyMailError(err: unknown): never {
   const code = (err as { code?: unknown })?.code;
   const responseCode = (err as { responseCode?: unknown })?.responseCode;
+  if (typeof responseCode === "number" && responseCode >= 400 && responseCode < 500) throw err;
   const message = err instanceof Error ? err.message : String(err);
   if (
     code === "EAUTH" ||
@@ -74,18 +77,26 @@ registerChannel({
     });
 
     const subject = subjectFallback(notification.title, notification.message);
+    let rejected: string[] = [];
     try {
-      await transporter.sendMail({
+      const info = await transporter.sendMail({
         from: config.from,
         to: config.to,
         subject,
         text: notification.message,
         html: notification.title
-          ? `<h2>${escapeHtml(notification.title)}</h2><p>${escapeHtml(notification.message)}</p>`
-          : `<p>${escapeHtml(notification.message)}</p>`,
+          ? `<h2>${escapeHtml(notification.title)}</h2><p>${escapeHtmlLines(notification.message)}</p>`
+          : `<p>${escapeHtmlLines(notification.message)}</p>`,
       });
+      rejected = info.rejected ?? [];
     } catch (err) {
       classifyMailError(err);
+    }
+    // Not retried: the other recipients already have the email.
+    if (rejected.length > 0) {
+      throw new PermanentChannelError(
+        `The mail server rejected some recipients: ${rejected.join(", ")}. The others received the email.`,
+      );
     }
   },
 });

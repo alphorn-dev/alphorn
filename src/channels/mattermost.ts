@@ -1,7 +1,7 @@
 import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
-import { webhookUrlConfigSchema } from "./utils";
+import { neutralizeChatText, webhookUrlConfigSchema } from "./utils";
 import { truncate } from "./truncate";
 import { traceHeaders } from "@/lib/webhook-loop/hops";
 import { meta } from "./mattermost.meta";
@@ -22,9 +22,11 @@ registerChannel({
       body: JSON.stringify({
         username: "Alphorn",
         text: truncate(
-          notification.title
-            ? `**${notification.title}**\n${notification.message}`
-            : notification.message,
+          neutralizeChatText(
+            notification.title
+              ? `**${notification.title}**\n${notification.message}`
+              : notification.message,
+          ),
           MATTERMOST_TEXT_MAX,
         ),
       }),

@@ -18,6 +18,7 @@ import "./rocketchat";
 import "./zulip";
 import "./pagerduty";
 import "./opsgenie";
+import "./jira-service-management";
 import "./sendgrid";
 import "./mailgun";
 import "./vonage-sms";

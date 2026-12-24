@@ -5,8 +5,7 @@ export type EmailChangeValidationResult =
   | { ok: true }
   | { ok: false; reason: "no_password" }
   | { ok: false; reason: "invalid_password" }
-  | { ok: false; reason: "same_email" }
-  | { ok: false; reason: "email_taken" };
+  | { ok: false; reason: "same_email" };
 
 export async function validateEmailChangeRequest(
   userId: string,
@@ -35,14 +34,6 @@ export async function validateEmailChangeRequest(
   });
   if (!passwordOk) {
     return { ok: false, reason: "invalid_password" };
-  }
-
-  const existing = await prisma.user.findUnique({
-    where: { email: normalized },
-    select: { id: true },
-  });
-  if (existing && existing.id !== userId) {
-    return { ok: false, reason: "email_taken" };
   }
 
   return { ok: true };

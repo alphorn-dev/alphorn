@@ -42,7 +42,7 @@ export function MetricsTabs({ metrics }: { metrics: MetricsData }) {
             <CardHeader>
               <CardTitle>Message Volume</CardTitle>
               <CardDescription>
-                Notifications received per day.
+                Notifications received per day (UTC).
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -54,7 +54,7 @@ export function MetricsTabs({ metrics }: { metrics: MetricsData }) {
             <CardHeader>
               <CardTitle>Delivery Status</CardTitle>
               <CardDescription>
-                Delivered vs failed per day.
+                Delivered vs failed per day (UTC).
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -69,7 +69,7 @@ export function MetricsTabs({ metrics }: { metrics: MetricsData }) {
           <CardHeader>
             <CardTitle>Delivery Latency</CardTitle>
             <CardDescription>
-              Average time from message received to delivered, per day.
+              Average time from message received to delivered, per day (UTC).
             </CardDescription>
           </CardHeader>
           <CardContent>

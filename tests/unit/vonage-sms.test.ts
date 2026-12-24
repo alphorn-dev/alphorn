@@ -57,4 +57,49 @@ describe("vonage-sms channel", () => {
     await expect(promise).rejects.toThrow(/Unknown error/);
     await expect(promise).rejects.not.toBeInstanceOf(PermanentChannelError);
   });
+
+  async function sentWith(message: string) {
+    const fetchMock = mockFetch("0");
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await handler.send(config, { title: null, message }, { channelId: "c", deliveryId: "d" });
+    return JSON.parse(fetchMock.mock.calls[0][1].body);
+  }
+
+  it("sends text outside the GSM alphabet as unicode", async () => {
+    expect((await sentWith("Grüße {€} @ 5\n")).type).toBeUndefined();
+    for (const text of ["Привет", "fire 🚨", "“quoted”"]) {
+      expect(await sentWith(text)).toMatchObject({ type: "unicode", text });
+    }
+  });
+
+  it("caps the length without turning GSM text into unicode", async () => {
+    const gsm = await sentWith("a".repeat(4000));
+    expect(gsm.text).toBe("a".repeat(1597) + "...");
+    expect(gsm.type).toBeUndefined();
+    expect((await sentWith("я".repeat(4000))).text).toHaveLength(1600);
+  });
+
+  function mockParts(...statuses: string[]) {
+    const body = JSON.stringify({ messages: statuses.map((status) => ({ status, "error-text": `e${status}` })) });
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(body)) as unknown as typeof fetch;
+  }
+
+  it("never retries when some parts were already sent", async () => {
+    mockParts("0", "1", "0");
+    const promise = send();
+    await expect(promise).rejects.toBeInstanceOf(PermanentChannelError);
+    await expect(promise).rejects.toThrow(/e1.*1 of 3 parts/);
+  });
+
+  it("retries when no part was sent", async () => {
+    mockParts("1", "1");
+    await expect(send()).rejects.not.toBeInstanceOf(PermanentChannelError);
+  });
+
+  it("does not retry a barred or deactivated number", async () => {
+    for (const status of ["7", "12", "29", "33"]) {
+      mockParts(status);
+      await expect(send()).rejects.toBeInstanceOf(PermanentChannelError);
+    }
+  });
 });

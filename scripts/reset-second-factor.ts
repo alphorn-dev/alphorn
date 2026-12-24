@@ -8,6 +8,7 @@
 //   pnpm reset-2fa <email>
 
 import { prisma } from "@/lib/db";
+import { resetSecondFactor } from "@/lib/admin/reset-second-factor";
 
 async function main() {
   const email = process.argv[2]?.trim().toLowerCase();
@@ -22,15 +23,10 @@ async function main() {
     process.exit(1);
   }
 
-  const [passkeys, twoFactors] = await prisma.$transaction([
-    prisma.passkey.deleteMany({ where: { userId: user.id } }),
-    prisma.twoFactor.deleteMany({ where: { userId: user.id } }),
-    prisma.user.update({ where: { id: user.id }, data: { twoFactorEnabled: false } }),
-    prisma.session.deleteMany({ where: { userId: user.id } }),
-  ]);
+  const { passkeys, twoFactors } = await resetSecondFactor(user.id);
 
   console.log(
-    `User ${user.id}: removed ${passkeys.count} passkey(s) and ${twoFactors.count} authenticator app(s), signed out everywhere.`,
+    `User ${user.id}: removed ${passkeys} passkey(s) and ${twoFactors} authenticator app(s), signed out everywhere.`,
   );
 }
 

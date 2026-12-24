@@ -41,6 +41,8 @@ export interface DeliveryContext {
   channelPublicId?: string;
   deliveryId: string;
   trace?: string[];
+  /** Set for a manual resend, see idempotencyKey() in ./utils.ts. */
+  idempotencyKey?: string;
 }
 
 export interface ChannelHandler<TConfig = unknown> {

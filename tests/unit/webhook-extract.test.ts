@@ -293,3 +293,39 @@ describe("tag and template limits", () => {
   });
 });
 
+describe("cutting text with emoji", () => {
+  const templates = { titleTemplate: null, messageTemplate: null, tagsTemplate: null, priorityTemplate: null };
+
+  it("drops an emoji that only half fits instead of leaving a lone surrogate", () => {
+    const body = {
+      title: `${"t".repeat(199)}\u{1F680}`,
+      message: `${"m".repeat(3999)}\u{1F680}`,
+      tags: [`${"g".repeat(49)}\u{1F680}`],
+    };
+    const result = extractFromPayload({ body, headers: {}, mode: "none", templates });
+    expect(result).toMatchObject({ title: "t".repeat(199), message: "m".repeat(3999), tags: ["g".repeat(49)] });
+    expect(extractFromText(body.message, new Headers()).message).toBe("m".repeat(3999));
+  });
+});
+
+describe("X-Title and X-Tags with non-ASCII text", () => {
+  // What Node hands over for UTF-8 header bytes: one character per byte.
+  const wire = (text: string) => Buffer.from(text, "utf8").toString("latin1");
+
+  it("decodes UTF-8", () => {
+    const result = extractFromText("body", new Headers({ "x-title": wire("Prüfung \u{1F680} ok"), "x-tags": wire("größe,ops") }));
+    expect(result).toMatchObject({ title: "Prüfung \u{1F680} ok", tags: ["größe", "ops"] });
+  });
+
+  it("keeps a latin1 value", () => {
+    expect(extractFromText("body", new Headers({ "x-title": "Prüfung" })).title).toBe("Prüfung");
+  });
+});
+
+describe("blank messages", () => {
+  it("get a text channels accept", () => {
+    expect(extractFromText("", new Headers({ "x-title": "Backup" }))).toMatchObject({ title: "Backup", message: "No further details." });
+    expect(extractFromText(" \n", new Headers())).toMatchObject({ title: null, message: "Empty message received." });
+    expect(extractFromText(`${" ".repeat(4000)}late`, new Headers()).message).toBe("Empty message received.");
+  });
+});

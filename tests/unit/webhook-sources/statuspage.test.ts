@@ -99,4 +99,8 @@ describe("statuspageSource", () => {
     expect(result.title).toBe("Incident: updated");
     expect(result.message).toBe("");
   });
+
+  it("does not raise the priority again for a postmortem", () => {
+    expect(statuspageSource.extract(incidentPayload("postmortem", "critical", "What happened."), {}).priority).toBe(2);
+  });
 });

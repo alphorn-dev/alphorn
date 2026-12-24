@@ -18,6 +18,8 @@ model User {
   emailVerified Boolean   @default(false)
   image            String?
   twoFactorEnabled Boolean   @default(false)
+  // Locked by an instance admin: no new sessions; the existing ones are deleted when it is set.
+  disabledAt       DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -29,6 +31,7 @@ model User {
   passkeys         Passkey[]
   usedInviteLinks  InviteLink[]
   createdInviteLinks InviteLink[] @relation("inviteLinkCreator")
+  auditLogs        AuditLog[]
 }
 
 model Session {
@@ -135,6 +138,7 @@ model Organization {
   settings    OrganizationSettings?
   subscription Subscription?
   usageCounters UsageCounter[]
+  auditLogs     AuditLog[]
 }
 
 model Member {
@@ -146,7 +150,7 @@ model Member {
   role           String
   createdAt      DateTime @default(now())
 
-  @@index([organizationId])
+  @@unique([organizationId, userId])
   @@index([userId])
 }
 
@@ -180,6 +184,10 @@ model InviteLink {
   usedByUser     User?        @relation(fields: [usedByUserId], references: [id], onDelete: SetNull)
   createdByUserId String
   createdByUser  User         @relation("inviteLinkCreator", fields: [createdByUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([usedByUserId])
+  @@index([createdByUserId])
 }
 
 // ============================================================
@@ -282,12 +290,16 @@ model WebhookChannel {
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@id([webhookId, channelId])
+  @@index([channelId])
 }
 
 model Message {
   id        String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
   webhookId String
   webhook   Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  // Copy of the webhook's project (which never changes), for the index below. A trigger fills it
+  // when an insert leaves it out.
+  organizationId String
   title     String?
   message   String
   priority  Int?
@@ -301,6 +313,7 @@ model Message {
   deliveries Delivery[]
 
   @@index([webhookId, createdAt])
+  @@index([organizationId, createdAt])
   // pg_trgm GIN indexes backing the ILIKE substring search on /messages.
   // Declared here so `prisma migrate dev` never emits DROP INDEX for them
   // again (it did in 20260702105257_2fa_fields).
@@ -341,7 +354,7 @@ model Subscription {
   organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   // Paddle identifiers (null for free plan or manual overrides)
-  paddleCustomerId      String?   @unique
+  paddleCustomerId      String?
   paddleSubscriptionId  String?   @unique
 
   // Plan: "free" | "pro" | "business"
@@ -362,11 +375,17 @@ model Subscription {
   overrideChannelLimit  Int?
   overrideRetentionDays Int?
 
+  // A plan set by an instance admin (no Paddle subscription) ends here and falls back to free.
+  manualPlanExpiresAt   DateTime?
+
   // Last paddle subscription `updated_at` we applied - used to drop out-of-order webhooks
   paddleUpdatedAt       DateTime?
 
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
+
+  // Not unique: Paddle keeps one customer per email, who can pay for several projects.
+  @@index([paddleCustomerId])
 }
 
 // Messages received per org per UTC hour. Quota usage is summed from here
@@ -379,6 +398,7 @@ model UsageCounter {
   count          Int          @default(0)
 
   @@id([organizationId, hour])
+  @@index([hour])
 }
 
 model PaddleEvent {
@@ -406,4 +426,40 @@ model SubscriptionEvent {
   createdAt      DateTime @default(now())
 
   @@index([organizationId, occurredAt])
+  @@index([paddleEventId])
+}
+
+// What instance admins did and who did it. Operator-only: tenants see AuditLog, never this.
+// No relations on purpose: a row outlives the admin account, the project and the user it names.
+model AdminAction {
+  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid // time-ordered: keyset pagination
+  adminUserId String
+  adminEmail  String   // snapshot, so a deleted admin account stays identifiable
+  action      String   // see src/lib/admin/admin-actions.ts
+  targetType  String   // "project" | "user"
+  targetId    String
+  targetName  String?  // snapshot: project name or user name
+  metadata    Json?
+  createdAt   DateTime @default(now())
+}
+
+model AuditLog {
+  id             String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actorType      String       // "user" | "admin" | "system"
+  actorUserId    String?
+  actorUser      User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorLabel     String?      // "Alphorn admin", "Paddle"; null for users (name comes from the relation)
+  action         String
+  targetType     String?
+  targetId       String?
+  targetName     String?      // snapshot, so deleted targets stay readable
+  metadata       Json?
+  ip             String?
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, id]) // uuidv7 is time-ordered: keyset pagination on id
+  @@index([actorUserId])
+  @@index([createdAt])
 }

@@ -10,6 +10,13 @@ export const SIGN_IN_ATTEMPTS = 50;
 export const SIGN_IN_WINDOW_MS = 10 * 60_000;
 
 /**
+ * The longest window any enforceRateLimit() caller uses. Better Auth's limiter shares the
+ * RateLimit table and deletes every row older than its own longest window, so ./index.ts
+ * configures it with this one. tests/unit/auth-rate-limit-window.test.ts checks all callers.
+ */
+export const LONGEST_RATE_LIMIT_WINDOW_MS = 60 * 60_000;
+
+/**
  * [per email and IP, per email]. Hashed, so the RateLimit table holds no email or IP
  * addresses; the same for every spelling of the email.
  */

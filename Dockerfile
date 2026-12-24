@@ -1,4 +1,4 @@
-FROM node:24-alpine AS base
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 # Keep in sync with "packageManager" in package.json.
 RUN corepack enable && corepack prepare pnpm@12.11.2 --activate
 
@@ -35,18 +35,15 @@ RUN node scripts/trace-worker.mjs
 
 # Prisma CLI for `migrate deploy` at startup, isolated from the app's traced
 # node_modules (it pulls in ~250 MB the app itself never loads).
-FROM node:24-alpine AS prisma-cli
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS prisma-cli
 WORKDIR /opt/prisma
-COPY --from=builder /app/node_modules/prisma/package.json /tmp/prisma.json
-COPY --from=builder /app/node_modules/dotenv/package.json /tmp/dotenv.json
-RUN npm install --omit=dev --no-audit --no-fund \
-      "prisma@$(node -p "require('/tmp/prisma.json').version")" \
-      "dotenv@$(node -p "require('/tmp/dotenv.json').version")"
+COPY docker/prisma-cli/package.json docker/prisma-cli/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY prisma ./prisma
 COPY prisma.config.ts ./
 
 # Production image: plain Node, no pnpm/corepack/npm needed at runtime.
-FROM node:24-alpine AS runner
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS runner
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 WORKDIR /app
 

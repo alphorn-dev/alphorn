@@ -1,8 +1,8 @@
 import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
-import { webhookUrlConfigSchema } from "./utils";
-import { truncate } from "./truncate";
+import { escapeSlack, webhookUrlConfigSchema } from "./utils";
+import { truncate, truncateEscaped } from "./truncate";
 import { traceHeaders } from "@/lib/webhook-loop/hops";
 import { meta } from "./slack.meta";
 
@@ -32,7 +32,7 @@ registerChannel({
             : []),
           {
             type: "section",
-            text: { type: "mrkdwn", text: truncate(notification.message, SLACK_SECTION_MAX) },
+            text: { type: "mrkdwn", text: truncateEscaped(escapeSlack(notification.message), SLACK_SECTION_MAX) },
           },
         ],
       }),

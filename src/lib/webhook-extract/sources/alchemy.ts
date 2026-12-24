@@ -10,6 +10,7 @@ import {
   str,
   num,
   list,
+  listTags,
   lines,
   lookup,
   tags,
@@ -97,7 +98,7 @@ function alchemy(body: Body): AutoResult {
       tags: tags(
         ...baseTags,
         utxo ? utxoSymbol(network).toLowerCase() : "",
-        ...activity.map((a) => (str(a, "asset") || str(a, "asset.code")).toLowerCase())
+        ...listTags(activity.map((a) => (str(a, "asset") || str(a, "asset.code")).toLowerCase()))
       ),
     };
   }

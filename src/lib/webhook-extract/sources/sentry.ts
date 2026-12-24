@@ -1,6 +1,7 @@
 import {
   resolvePath,
   str,
+  excerpt,
   lines,
   tags,
   type AutoSource,
@@ -31,6 +32,28 @@ function sentry(resource: string, body: Body): AutoResult {
     };
   }
 
+  const actor = str(body, "actor.name");
+  if (resource === "comment") {
+    const project = str(body, "data.project_slug");
+    return {
+      ...base,
+      title: `Comment ${action}${project ? ` in ${project}` : ""}`,
+      message: lines(actor ? `By ${actor}` : "", excerpt(str(body, "data.comment"))),
+      priority: null,
+    };
+  }
+  if (resource === "installation") {
+    // Never data.installation.code: it can be exchanged for an API token.
+    const app = str(body, "data.installation.app.slug");
+    const organization = str(body, "data.installation.organization.slug");
+    return {
+      ...base,
+      title: `Integration ${action === "deleted" ? "uninstalled" : "installed"}${app ? `: ${app}` : ""}`,
+      message: lines(organization ? `Organization: ${organization}` : "", actor ? `By ${actor}` : ""),
+      priority: null,
+    };
+  }
+
   // "issue" carries data.issue, "event_alert" and "error" carry data.event.
   const item = resolvePath(body, "data.issue") ?? resolvePath(body, "data.event");
   const level = str(item, "level");
@@ -44,7 +67,7 @@ function sentry(resource: string, body: Body): AutoResult {
       str(item, "culprit"),
       str(item, "web_url") || str(item, "permalink") || str(item, "url")
     ),
-    priority: lookup(SENTRY_LEVEL_PRIORITY, level) ?? null,
+    priority: resource === "issue" && action === "resolved" ? 2 : (lookup(SENTRY_LEVEL_PRIORITY, level) ?? null),
   };
 }
 

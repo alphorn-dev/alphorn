@@ -1,11 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useTransition } from "react";
+import { useMemo, useTransition } from "react";
 import Link from "next/link";
 import { DataTable, dataTableColumns } from "@/components/data-table";
 import { DeliveryBadges } from "@/components/delivery-badges";
 import { RelativeTime } from "@/components/relative-time";
+import { useLiveRefresh } from "@/hooks/use-live-refresh";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "lucide-react";
 
@@ -17,7 +18,7 @@ interface RecentMessage {
   deliveries: {
     id: string;
     status: string;
-    channel: { id: string; name: string; type: string };
+    channel: { id: string; name: string; type: string; deletedAt: Date | null };
   }[];
 }
 
@@ -86,11 +87,7 @@ export function DashboardRecentMessages({
   const hasInFlight = messages.some((m) =>
     m.deliveries.some((d) => d.status === "PENDING" || d.status === "PROCESSING"),
   );
-  useEffect(() => {
-    if (!hasInFlight) return;
-    const interval = setInterval(() => router.refresh(), 5000);
-    return () => clearInterval(interval);
-  }, [hasInFlight, router]);
+  useLiveRefresh(hasInFlight);
 
   const visibleColumns = useMemo(
     () => (hideWebhook ? columns.filter((c) => c.id !== "webhook") : columns),

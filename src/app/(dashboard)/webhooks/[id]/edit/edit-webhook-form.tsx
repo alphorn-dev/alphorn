@@ -218,7 +218,7 @@ export default function EditWebhookForm({
               </Button>
             }
             title="Delete webhook?"
-            description="This will permanently delete this webhook and all its message history. This action cannot be undone."
+            description="The endpoint stops accepting messages immediately. Messages already received stay in the message list. This action cannot be undone."
             confirmLabel="Delete webhook"
             onConfirm={handleDelete}
           />

@@ -29,7 +29,7 @@ async function setup() {
     },
   });
   await prisma.delivery.update({ where: { id: f.deliveryId }, data: { status: "FAILED", lastError: "boom A" } });
-  const b = await prisma.message.create({ data: { webhookId: f.webhookId, title: "B", message: "b" } });
+  const b = await prisma.message.create({ data: { webhookId: f.webhookId, organizationId: f.organizationId, title: "B", message: "b" } });
   await prisma.delivery.createMany({
     data: [
       { messageId: b.id, channelId: f.channelId, status: "DELIVERED" },
@@ -79,6 +79,12 @@ describe("getChannelDeliveryStats", () => {
     await prisma.delivery.create({ data: { messageId: f.messageId, channelId: f.channelId, status: "PENDING" } });
     const stats = await getChannelDeliveryStats(f.channelId);
     expect(stats).toMatchObject({ delivered: 0, failed: 0, pending: 1, successRate: null, lastFailure: null });
+  });
+
+  it("returns nothing for a deleted channel", async () => {
+    const { f } = await setup();
+    await prisma.channel.update({ where: { id: f.channelId }, data: { deletedAt: new Date() } });
+    expect(await getChannelDeliveryStats(f.channelId)).toMatchObject({ delivered: 0, failed: 0, lastFailure: null });
   });
 
   it("returns nothing for another organization's channel", async () => {

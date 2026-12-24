@@ -35,6 +35,8 @@ export interface CachedWebhook {
     overrideChannelLimit: number | null;
     overrideRetentionDays: number | null;
     purchasedPacks: number;
+    manualPlanExpiresAt: Date | null;
+    paddleSubscriptionId: string | null;
   };
 }
 
@@ -228,6 +230,8 @@ async function fetchWebhook(publicId: string): Promise<CachedWebhook | null> {
               overrideChannelLimit: true,
               overrideRetentionDays: true,
               purchasedPacks: true,
+              manualPlanExpiresAt: true,
+              paddleSubscriptionId: true,
             },
           },
         },
@@ -282,6 +286,8 @@ async function ensureSubscription(
       overrideChannelLimit: true,
       overrideRetentionDays: true,
       purchasedPacks: true,
+      manualPlanExpiresAt: true,
+      paddleSubscriptionId: true,
     },
   });
   return created;

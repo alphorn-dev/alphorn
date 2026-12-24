@@ -6,6 +6,7 @@ import { DeleteProjectCard } from "./delete-project";
 import { SettingsForm } from "./settings-form";
 import { SecuritySettings } from "./security-settings";
 import { MembersSection } from "./members-section";
+import { AuditLog } from "./audit-log";
 import type { ChannelOption } from "@/channels/types";
 
 export function SettingsTabs({
@@ -31,12 +32,18 @@ export function SettingsTabs({
 }) {
   return (
     <Tabs defaultValue="general">
-      <TabsList variant="line">
+      <TabsList
+        variant="line"
+        className="max-w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto"
+      >
         <TabsTrigger value="general">General</TabsTrigger>
         <TabsTrigger value="notifications">Failure Notifications</TabsTrigger>
         <TabsTrigger value="team">Team</TabsTrigger>
         {isAdminOrOwner && (
           <TabsTrigger value="security">Security</TabsTrigger>
+        )}
+        {isAdminOrOwner && (
+          <TabsTrigger value="audit">Audit log</TabsTrigger>
         )}
       </TabsList>
 
@@ -64,6 +71,12 @@ export function SettingsTabs({
             requireTwoFactor={requireTwoFactor}
             callerSatisfies2FA={callerSatisfies2FA}
           />
+        </TabsContent>
+      )}
+
+      {isAdminOrOwner && (
+        <TabsContent value="audit" className="mt-6">
+          <AuditLog />
         </TabsContent>
       )}
     </Tabs>

@@ -43,4 +43,18 @@ describe("stripeSource", () => {
       tags: ["stripe", "charge"],
     });
   });
+
+  // https://docs.stripe.com/currencies: special cases and zero-decimal list
+  it.each([
+    ["isk", 500_00, "ISK\u00a0500"],
+    ["ugx", 500_00, "UGX\u00a0500"],
+    ["huf", 1045, "HUF\u00a010.45"],
+    ["idr", 500_00, "IDR\u00a0500"],
+    ["krw", 500, "₩500"],
+    ["mga", 500, "MGA\u00a0500"],
+    ["kwd", 1500, "KWD\u00a01.500"],
+  ])("formats %s in its Stripe unit", (currency, amount, text) => {
+    const body = { type: "charge.succeeded", data: { object: { amount, currency } } };
+    expect(stripeSource.extract(body, {}).message).toBe(text);
+  });
 });

@@ -1,3 +1,5 @@
+import { truncate } from "./truncate";
+
 const SUBJECT_MAX = 100;
 
 /**
@@ -11,7 +13,5 @@ export function subjectFallback(
   if (title) return title;
   const firstLine = message.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
   if (!firstLine) return "Notification";
-  return firstLine.length > SUBJECT_MAX
-    ? firstLine.slice(0, SUBJECT_MAX - 1) + "…"
-    : firstLine;
+  return truncate(firstLine, SUBJECT_MAX);
 }

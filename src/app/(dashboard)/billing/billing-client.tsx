@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { showError } from "@/lib/toast-error";
 import { unwrap } from "@/lib/action-result";
-import { formatDate } from "@/lib/format-date";
+import { LocalTime } from "@/components/relative-time";
 import {
   Card,
   CardContent,
@@ -177,9 +177,9 @@ export function BillingClient({ data }: { data: BillingData }) {
       }
       window.Paddle.Checkout.open({
         items: [{ priceId: checkout.priceId, quantity: 1 }],
-        customer: checkout.customerId
-          ? { id: checkout.customerId }
-          : { email: checkout.email },
+        // The signature below is for this customer only.
+        customer: { id: checkout.customerId },
+        settings: { allowLogout: false },
         customData: {
           organizationId: checkout.organizationId,
           organizationSignature: checkout.organizationSignature,
@@ -234,9 +234,9 @@ export function BillingClient({ data }: { data: BillingData }) {
       }
       window.Paddle.Checkout.open({
         items: [{ priceId: checkout.priceId, quantity: 1 }],
-        customer: checkout.customerId
-          ? { id: checkout.customerId }
-          : { email: checkout.email },
+        // The signature below is for this customer only.
+        customer: { id: checkout.customerId },
+        settings: { allowLogout: false },
         customData: {
           organizationId: checkout.organizationId,
           organizationSignature: checkout.organizationSignature,
@@ -309,7 +309,7 @@ export function BillingClient({ data }: { data: BillingData }) {
                 <>
                   {" "}
                   · Current period ends{" "}
-                  {formatDate(data.currentPeriodEnd)}
+                  <LocalTime date={data.currentPeriodEnd} dateOnly />
                 </>
               )}
             </CardDescription>
@@ -377,17 +377,19 @@ export function BillingClient({ data }: { data: BillingData }) {
         ) : (() => {
           // Derive what to show based on current plan/status.
           const effectivePlan =
-            data.status === "cancelled" || data.status === "past_due"
-              ? "free"
-              : data.plan;
-          const showPro = effectivePlan === "free";
+            data.status === "cancelled" ? "free" : data.plan;
+          // Paddle refuses plan changes until the open payment is settled.
+          const pastDue = data.status === "past_due";
+          const showPro = !pastDue && effectivePlan === "free";
           const showBusiness =
-            effectivePlan === "free" || effectivePlan === "pro";
+            !pastDue && (effectivePlan === "free" || effectivePlan === "pro");
           const isResubscribe = data.status === "cancelled";
           const ctaVerb = isResubscribe ? "Resubscribe" : "Upgrade";
           const hasPlanChangeOption = showPro || showBusiness;
           const canBuyPack =
-            data.hasSubscription && data.status !== "cancelled";
+            data.hasSubscription &&
+            data.status !== "cancelled" &&
+            data.status !== "paused";
           const canManageBilling = data.hasSubscription;
           const canCancel =
             data.hasSubscription && data.status !== "cancelled";
@@ -461,8 +463,12 @@ export function BillingClient({ data }: { data: BillingData }) {
                   <>
                     {(hasPlanChangeOption || canBuyPack) && <Separator />}
                     <ActionRow
-                      title="Invoices & payment method"
-                      description="Open the Paddle customer portal to download invoices and update your payment method."
+                      title={pastDue ? "Your last payment failed" : "Invoices & payment method"}
+                      description={
+                        pastDue
+                          ? "Update your payment method in the Paddle customer portal to keep your plan. You can change plans again once the payment went through."
+                          : "Open the Paddle customer portal to download invoices and update your payment method."
+                      }
                     >
                       <Button
                         variant="outline"

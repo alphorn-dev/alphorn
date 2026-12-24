@@ -1,5 +1,5 @@
 import type { FilterDefinition, FilterCondition } from "./schema";
-import { compileFilterRegex } from "./regex";
+import { createRegexBudget, testFilterRegex, type RegexBudget } from "./regex";
 import { resolvePath } from "@/lib/safe-path";
 
 export interface FilterMessage {
@@ -19,10 +19,11 @@ export function evaluateFilter(
   filter: FilterDefinition | null
 ): boolean {
   if (!filter) return true;
+  const budget = createRegexBudget();
   // OR: any group match → deliver
   return filter.groups.some((group) =>
     // AND: all conditions in group must match
-    group.conditions.every((condition) => evaluateCondition(message, condition))
+    group.conditions.every((condition) => evaluateCondition(message, condition, budget))
   );
 }
 
@@ -32,7 +33,8 @@ export function evaluateFilter(
  */
 export function evaluateCondition(
   message: FilterMessage,
-  condition: FilterCondition
+  condition: FilterCondition,
+  budget: RegexBudget = createRegexBudget()
 ): boolean {
   switch (condition.field) {
     case "priority":
@@ -40,11 +42,11 @@ export function evaluateCondition(
     case "tags":
       return evaluateTags(message.tags, condition.operator, condition.value);
     case "title":
-      return evaluateString(message.title ?? "", condition.operator, condition.value);
+      return evaluateString(message.title ?? "", condition.operator, condition.value, budget);
     case "message":
-      return evaluateString(message.message, condition.operator, condition.value);
+      return evaluateString(message.message, condition.operator, condition.value, budget);
     case "payload":
-      return evaluatePayload(message.payload, condition.path, condition.operator, condition.value);
+      return evaluatePayload(message.payload, condition.path, condition.operator, condition.value, budget);
   }
 }
 
@@ -65,7 +67,9 @@ function evaluatePriority(
     case "less_than":
       return priority < (value as number);
     case "between": {
-      const [min, max] = value as number[];
+      // Filters stored before the schema tied the value to the operator can hold a single number.
+      if (!Array.isArray(value)) return false;
+      const [min, max] = value;
       return priority >= min && priority <= max;
     }
     default:
@@ -95,8 +99,10 @@ function evaluateTags(
 function evaluateString(
   text: string,
   operator: string,
-  value: string
+  value: string,
+  budget: RegexBudget
 ): boolean {
+  if (operator === "regex") return testFilterRegex(value, text, budget);
   const lower = text.toLowerCase();
   const lowerValue = value.toLowerCase();
   switch (operator) {
@@ -110,21 +116,30 @@ function evaluateString(
       return !lower.includes(lowerValue);
     case "starts_with":
       return lower.startsWith(lowerValue);
-    case "regex":
-      return compileFilterRegex(value)?.test(text) ?? false;
     default:
       return false;
   }
+}
+
+/**
+ * String() for JSON values, except that it cannot throw: String() calls an
+ * object's own "toString" key, which a payload can set to anything.
+ */
+function jsonToString(value: unknown): string {
+  if (Array.isArray(value)) return value.map((v) => (v === null ? "" : jsonToString(v))).join(",");
+  if (value !== null && typeof value === "object") return "[object Object]";
+  return String(value);
 }
 
 function evaluatePayload(
   payload: unknown,
   path: string,
   operator: string,
-  value: string
+  value: string,
+  budget: RegexBudget
 ): boolean {
   // A missing path reads as "", the same way a missing title does, so the
   // negations (not_equals, not_contains) match and the rest do not.
   const resolved = resolvePath(payload, path);
-  return evaluateString(resolved === undefined ? "" : String(resolved), operator, value);
+  return evaluateString(resolved === undefined ? "" : jsonToString(resolved), operator, value, budget);
 }

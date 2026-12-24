@@ -301,3 +301,11 @@ describe("moralisSource", () => {
     expect(() => moralisSource.extract(bad, {})).not.toThrow();
   });
 });
+
+describe("huge arrays", () => {
+  it("does not overflow the call stack", () => {
+    const erc20Transfers = Array.from({ length: 200_000 }, () => ({ tokenSymbol: "USDC" }));
+    const body = { streamId: "s1", chainId: "0x1", confirmed: true, block: { number: "1" }, erc20Transfers };
+    expect(moralisSource.extract(body, {}).tags).toEqual(["moralis", "0x1", "usdc", "confirmed"]);
+  });
+});

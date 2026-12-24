@@ -21,6 +21,8 @@ import {
   listAdministeredInstallations,
 } from "@/lib/github/app";
 import { baseUrl, CALLBACK_PATH, CONNECT_COOKIE as COOKIE, type ConnectState } from "@/lib/github/connect";
+import { recordAudit } from "@/lib/audit";
+import { requestContextFrom } from "@/lib/security";
 import { logger as rootLogger } from "@/lib/logger";
 import { withinWebhookLimit } from "@/lib/webhook-limit";
 import { UserError } from "@/lib/action-result";
@@ -77,9 +79,9 @@ export async function GET(req: NextRequest) {
   const config = githubAppConfig();
   if (!config) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  let orgId: string;
+  let admin: Awaited<ReturnType<typeof requireAdminOrOwner>>;
   try {
-    ({ orgId } = await requireAdminOrOwner());
+    admin = await requireAdminOrOwner();
   } catch (err) {
     unstable_rethrow(err);
     // UserError: not an admin, no project or 2FA owed. Anything else is a real failure.
@@ -89,6 +91,7 @@ export async function GET(req: NextRequest) {
     return fail("permission");
   }
 
+  const { orgId } = admin;
   const params = req.nextUrl.searchParams;
   const code = params.get("code");
   const stateParam = params.get("state");
@@ -163,6 +166,13 @@ export async function GET(req: NextRequest) {
       throw err;
     }
 
+    await recordAudit({
+      orgId,
+      actor: { type: "user", userId: admin.session.user.id },
+      action: "github.connect",
+      target: { type: "webhook", id: webhookId, name: `GitHub (${owner.login})` },
+      context: requestContextFrom(req.headers),
+    });
     logger.info({ orgId, webhookId, installationId: state.installationId }, "GitHub App connected");
     return redirectTo(`/webhooks/${webhookId}?github=connected`);
   }

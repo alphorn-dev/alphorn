@@ -13,6 +13,8 @@ export const prisma =
     adapter: new PrismaPg({
       connectionString: process.env.DATABASE_URL!,
       max: poolSize,
+      // Without it, requests wait for a free connection without end while the pool is exhausted.
+      connectionTimeoutMillis: 30_000,
     }),
   });
 

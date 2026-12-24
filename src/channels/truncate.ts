@@ -5,5 +5,11 @@
  */
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  return text.slice(0, Math.max(0, max - 1)) + "…";
+  // Without the first half of an emoji that the cut split in two.
+  return text.slice(0, Math.max(0, max - 1)).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
+/** truncate() for text with HTML entities: drops one the cut split in half ("&am"). */
+export function truncateEscaped(text: string, max: number): string {
+  return text.length <= max ? text : truncate(text, max).replace(/&[a-z]*…$/, "…");
 }

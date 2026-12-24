@@ -208,7 +208,65 @@ describe("evaluateCondition - string fields (title, message)", () => {
   });
 });
 
+describe("regex cost", () => {
+  const regexFilter = (pattern: string, count = 1): FilterDefinition => ({
+    groups: Array.from({ length: Math.ceil(count / 20) }, () => ({
+      conditions: Array.from({ length: Math.min(count, 20) }, () => ({
+        field: "payload" as const, path: "a", operator: "regex" as const, value: pattern,
+      })),
+    })),
+  });
+  const timed = (a: string, filter: FilterDefinition) => {
+    const start = performance.now();
+    const result = evaluateFilter(msg({ payload: { a } }), filter);
+    return { result, ms: performance.now() - start };
+  };
+
+  // Stored before complexity was limited at save time.
+  it("does not let a stored oversized pattern block the event loop", () => {
+    const { result, ms } = timed("a".repeat(20_000), regexFilter("[ab]{0,1000}[ac]{0,1000}[ad]{0,1000}[ae]{0,1000}z"));
+    expect(result).toBe(false);
+    expect(ms).toBeLessThan(500);
+  });
+
+  it("bounds a whole stored filter, not only each regex", () => {
+    // Every group runs 19 expensive regexes that match only at the very end, then fails.
+    let seed = 1;
+    const noise = Array.from({ length: 3_999 }, () => ((seed = (seed * 48271) % 2147483647) & 64 ? "a" : "b")).join("");
+    const filter = regexFilter("a[ab]{0,95}[abc]{0,95}z|y$", 400);
+    for (const group of filter.groups) group.conditions[19].value = "nope";
+    const { result, ms } = timed(`${noise}y`, filter);
+    expect(result).toBe(false);
+    expect(ms).toBeLessThan(2_000);
+  });
+
+  it("still evaluates a stored pattern above the save limit on short values", () => {
+    expect(timed(`${"a".repeat(500)}z`, regexFilter("^a{500}z$")).result).toBe(true);
+  });
+
+  it("matches regexes against the first 4,000 characters only", () => {
+    expect(timed(`${"a".repeat(3_999)}z`, regexFilter("z")).result).toBe(true);
+    expect(timed(`${"a".repeat(4_000)}z`, regexFilter("z")).result).toBe(false);
+  });
+});
+
 describe("evaluateCondition - payload", () => {
+  it("never throws on objects that shadow toString, and reads them as any object", () => {
+    const equals = (a: unknown, value: string) =>
+      evaluateCondition(msg({ payload: { a } }), { field: "payload", path: "a", operator: "equals", value });
+    expect(equals({ toString: "x" }, "[object Object]")).toBe(true);
+    expect(equals([1, { toString: "x", valueOf: 1 }], "1,[object Object]")).toBe(true);
+  });
+
+  it.each([{ b: 1 }, [], [1, null, [2, "x"], { b: 1 }], null, true, 1.5, "text"])(
+    "reads %j the way String() does",
+    (a) => {
+      expect(
+        evaluateCondition(msg({ payload: { a } }), { field: "payload", path: "a", operator: "equals", value: String(a) })
+      ).toBe(true);
+    }
+  );
+
   it("resolves nested path and matches", () => {
     const c: FilterCondition = { field: "payload", path: "source", operator: "equals", value: "monitor" };
     expect(evaluateCondition(msg(), c)).toBe(true);
@@ -235,5 +293,19 @@ describe("evaluateCondition - payload", () => {
     const m = msg({ payload: { a: { b: { c: "deep" } } } });
     const c: FilterCondition = { field: "payload", path: "a.b.c", operator: "equals", value: "deep" };
     expect(evaluateCondition(m, c)).toBe(true);
+  });
+});
+
+describe("filters stored before the schema was stricter", () => {
+  it("evaluates a between condition with a single number as no match instead of throwing", () => {
+    const filter = {
+      groups: [
+        { conditions: [{ field: "priority", operator: "between", value: 3 }] },
+        { conditions: [{ field: "title", operator: "equals", value: "ok" }] },
+      ],
+    } as FilterDefinition;
+    const message = { message: "m", priority: 3, tags: [], payload: null };
+    expect(evaluateFilter({ ...message, title: "no" }, filter)).toBe(false);
+    expect(evaluateFilter({ ...message, title: "ok" }, filter)).toBe(true);
   });
 });

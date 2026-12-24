@@ -57,7 +57,10 @@ export function decryptString(value: string): string {
   const [version, payload] = value.split(".", 2);
   if (version !== VERSION || !payload) throw new Error("Unsupported encrypted value format");
   const data = Buffer.from(payload, "base64");
-  const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, IV_BYTES));
+  const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, IV_BYTES), {
+    // Without it Node also accepts shorter tags, which are far easier to forge.
+    authTagLength: TAG_BYTES,
+  });
   decipher.setAuthTag(data.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
   // Throws on a wrong key or tampered data (GCM auth tag mismatch).
   return Buffer.concat([

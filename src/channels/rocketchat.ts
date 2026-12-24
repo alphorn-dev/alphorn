@@ -1,7 +1,7 @@
 import { registerChannel } from "./registry";
 import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
-import { webhookUrlConfigSchema } from "./utils";
+import { neutralizeChatText, webhookUrlConfigSchema } from "./utils";
 import { truncate } from "./truncate";
 import { traceHeaders } from "@/lib/webhook-loop/hops";
 import { meta } from "./rocketchat.meta";
@@ -21,9 +21,11 @@ registerChannel({
       headers: { "Content-Type": "application/json", ...traceHeaders(context.trace) },
       body: JSON.stringify({
         text: truncate(
-          notification.title
-            ? `**${notification.title}**\n${notification.message}`
-            : notification.message,
+          neutralizeChatText(
+            notification.title
+              ? `**${notification.title}**\n${notification.message}`
+              : notification.message,
+          ),
           ROCKETCHAT_TEXT_MAX,
         ),
       }),

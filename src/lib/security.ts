@@ -1,4 +1,3 @@
-import { headers } from "next/headers";
 import { createSecurity, type Security } from "@pulseward/security";
 import { clientCountry, clientIp } from "@pulseward/security/next";
 import { clientIp as resolveClientIp } from "./http/client-ip";
@@ -38,9 +37,8 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   },
 }));
 
-/** Client IP, country and current path for events from server actions and server components. */
-export async function requestContext() {
-  const h = await headers();
+/** Client IP, country and current path from request headers (route handlers: `req.headers`). */
+export function requestContextFrom(h: Headers) {
   return {
     ip: clientIp(h, security.clientIp),
     country: clientCountry(h, security.country),
@@ -48,12 +46,9 @@ export async function requestContext() {
   };
 }
 
-/** An admin mutation of project data (role, delete, keys, security settings). */
-export async function reportAdminAction(
-  userId: string,
-  action: string,
-  target: string,
-  severity?: "low" | "medium" | "high",
-): Promise<void> {
-  void security.adminAction({ userId, action, target, severity, ...(await requestContext()) });
+/** Same, for events from server actions and server components. */
+export async function requestContext() {
+  // Not at the top: worker.mjs bundles this file and Node cannot load next/headers there.
+  const { headers } = await import("next/headers");
+  return requestContextFrom(await headers());
 }

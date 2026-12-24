@@ -10,6 +10,7 @@ import { shortHex } from "./alchemy";
 import {
   fromBaseUnits,
   list,
+  listTags,
   lines,
   num,
   resolvePath,
@@ -137,7 +138,7 @@ function moralis(body: Body): AutoResult {
       "moralis",
       str(body, "tag"),
       chain.toLowerCase(),
-      ...tokens.map((t) => str(t, "tokenSymbol").toLowerCase()),
+      ...listTags(tokens.map((t) => str(t, "tokenSymbol").toLowerCase())),
       confirmed ? "confirmed" : "unconfirmed",
       tokens.some((t) => resolvePath(t, "possibleSpam") === true) ? "spam" : "",
     ),

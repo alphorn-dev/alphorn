@@ -86,4 +86,13 @@ describe("resolveTemplate", () => {
     expect(resolveTemplate("[{a}] {b}!", { a: "x", b: "y" }, 10)).toBe("[x] y!");
     expect(resolveTemplate("{a}{b}", { a: "abc", b: "def" }, 4)).toBe("abcd");
   });
+
+  it("reads names with a hyphen", () => {
+    const context = { "build-id": 7, $headers: { "x-github-event": "push" } };
+    expect(resolveTemplate("{$headers.x-github-event} {build-id}", context)).toBe("push 7");
+  });
+
+  it("never cuts an emoji in half", () => {
+    expect(resolveTemplate("{a}", { a: "ab\u{1F680}" }, 3)).toBe("ab");
+  });
 });

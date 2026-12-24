@@ -18,7 +18,7 @@ vi.mock("@/lib/auth/server", () => ({
   requireSession: async () => ({ session: { activeOrganizationId: "org_1" } }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
-vi.mock("@/lib/security", () => ({ reportAdminAction: async () => {} }));
+vi.mock("@/lib/audit", () => ({ recordAudit: async () => {} }));
 vi.mock("@/lib/billing/subscription", () => ({ getOrgLimits: async () => null }));
 
 import {
@@ -64,6 +64,7 @@ beforeEach(() => {
   // Any lookup would match one of the caller's own webhooks.
   mocks.webhook.findFirst.mockResolvedValue({ id: "wh_own", enabled: true });
   mocks.webhookChannel.findMany.mockResolvedValue([]);
+  mocks.$transaction.mockImplementation(async (run) => (typeof run === "function" ? run(mocks) : undefined));
 });
 
 describe("webhook actions reject non-string ids", () => {
@@ -113,15 +114,12 @@ describe("extractSource", () => {
   });
 
   it("stores it on create in auto mode only", async () => {
-    const inTransaction = async (run: unknown) => (run as (tx: typeof mocks) => unknown)(mocks);
     const created = () => (mocks.webhook.create.mock.calls.at(-1)![0] as { data: { extractSource: unknown } }).data.extractSource;
 
-    mocks.$transaction.mockImplementationOnce(inTransaction);
     mocks.webhook.create.mockResolvedValueOnce({ id: "wh_new", publicId: "pub" });
     expect((await createWebhook({ name: "w", channelIds: [], extractSource: "helius" })).ok).toBe(true);
     expect(created()).toBe("helius");
 
-    mocks.$transaction.mockImplementationOnce(inTransaction);
     mocks.webhook.create.mockResolvedValueOnce({ id: "wh_new", publicId: "pub" });
     await createWebhook({ name: "w", channelIds: [], extractMode: "none", extractSource: "helius" });
     expect(created()).toBeNull();
@@ -143,6 +141,8 @@ describe("extractSource", () => {
 
 describe("updateWebhookChannels", () => {
   it("scopes the link delete to the looked-up webhook and the caller's project", async () => {
+    // One stored link, so saving none is a change.
+    mocks.webhookChannel.findMany.mockResolvedValueOnce([{ channelId: "ch_1", enabled: true, filter: null }]);
     const result = await updateWebhookChannels("wh_own", { channelIds: [] });
     expect(result).toEqual({ ok: true, data: undefined });
     expect(mocks.webhookChannel.deleteMany).toHaveBeenCalledWith({

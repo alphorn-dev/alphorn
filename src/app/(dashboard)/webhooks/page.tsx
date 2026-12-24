@@ -38,7 +38,7 @@ export default async function WebhooksPage({
   searchParams: Promise<{ github_error?: string }>;
 }) {
   const { github_error } = await searchParams;
-  const githubError = github_error ? GITHUB_ERRORS[github_error] : undefined;
+  const githubError = github_error && Object.hasOwn(GITHUB_ERRORS, github_error) ? GITHUB_ERRORS[github_error] : undefined;
   const githubConfig = githubAppConfig();
   const session = await requireSession();
   const orgId = session.session.activeOrganizationId;

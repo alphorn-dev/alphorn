@@ -23,10 +23,12 @@ import { SendMessageDialog } from "../../messages/send-message-dialog";
 
 export default async function WebhookDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ github?: string }>;
 }) {
-  const { id } = await params;
+  const [{ id }, query] = await Promise.all([params, searchParams]);
   const [webhook, role, recentMessages] = await Promise.all([
     getWebhookById(id),
     getMemberRole(),
@@ -85,6 +87,13 @@ export default async function WebhookDetailPage({
         </div>
       </div>
 
+      {query.github === "connected" && github && (
+        <p role="status" className="mt-4 rounded-md border border-success/30 bg-success/10 p-3 text-sm">
+          GitHub is connected. Events of the selected types now arrive in this webhook.
+          {webhook.channels.length === 0 && " Link a channel below to get notified."}
+        </p>
+      )}
+
       <div className="mt-6 space-y-6">
         {github ? (
           <WebhookGithub
@@ -100,6 +109,7 @@ export default async function WebhookDetailPage({
             apiKeyPrefix={webhook.apiKeyPrefix}
             endpointUrl={endpointUrl}
             requireAuth={webhook.requireAuth}
+            isAdminOrOwner={isAdminOrOwner}
           />
         )}
 

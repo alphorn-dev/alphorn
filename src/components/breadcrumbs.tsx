@@ -17,6 +17,14 @@ const labels: Record<string, string> = {
   github: "GitHub",
   new: "New",
   edit: "Edit",
+  admin: "Admin",
+  projects: "Projects",
+  users: "Users",
+  reports: "Reports",
+  deliveries: "Delivery failures",
+  "paddle-events": "Paddle events",
+  log: "Admin log",
+  "two-factor": "Two-factor",
 };
 
 // Pages register a display name for a dynamic URL segment (an id) so the

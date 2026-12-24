@@ -1,8 +1,9 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
+import { subDays } from "date-fns";
 import { getChannelDeliveryStats, getChannelSummary } from "../actions";
 import { ExpandableError } from "@/components/expandable-error";
-import { RelativeTime } from "@/components/relative-time";
+import { LocalTime, RelativeTime } from "@/components/relative-time";
 import { getMemberRole } from "@/lib/auth/server";
 import { getChannelMeta } from "@/channels/meta";
 import { BreadcrumbLabel } from "@/components/breadcrumbs";
@@ -17,7 +18,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ArrowLeft, Filter, Mail } from "lucide-react";
-import { formatDate } from "@/lib/format-date";
 
 // Read-only view for every member; credentials stay on the admin-only edit page.
 export default async function ChannelDetailPage({
@@ -34,6 +34,8 @@ export default async function ChannelDetailPage({
   if (!channel) notFound();
   const isAdminOrOwner = role === "owner" || role === "admin";
   const meta = getChannelMeta(channel.type);
+  // The message list filters by whole UTC days.
+  const from = subDays(new Date(), stats.days).toISOString().slice(0, 10);
 
   return (
     <div className="max-w-3xl">
@@ -49,7 +51,7 @@ export default async function ChannelDetailPage({
           <div className="min-w-0">
             <h1 className="truncate text-2xl font-bold tracking-tight">{channel.name}</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              {meta?.displayName ?? channel.type} &middot; created {formatDate(channel.createdAt)}
+              {meta?.displayName ?? channel.type} &middot; created <LocalTime date={channel.createdAt} dateOnly />
             </p>
           </div>
           {channel.enabled ? (
@@ -84,9 +86,9 @@ export default async function ChannelDetailPage({
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             {[
               { label: "Success rate", value: stats.successRate === null ? "-" : `${stats.successRate}%`, href: null },
-              { label: "Delivered", value: stats.delivered, href: `/messages?channel=${channel.id}&status=DELIVERED`, className: "text-success" },
-              { label: "Failed", value: stats.failed, href: `/messages?channel=${channel.id}&status=FAILED,STALE`, className: "text-destructive" },
-              { label: "Pending", value: stats.pending, href: `/messages?channel=${channel.id}&status=PENDING,PROCESSING`, className: "text-info" },
+              { label: "Delivered", value: stats.delivered, href: `/messages?channel=${channel.id}&status=DELIVERED&from=${from}`, className: "text-success" },
+              { label: "Failed", value: stats.failed, href: `/messages?channel=${channel.id}&status=FAILED,STALE&from=${from}`, className: "text-destructive" },
+              { label: "Pending", value: stats.pending, href: `/messages?channel=${channel.id}&status=PENDING,PROCESSING&from=${from}`, className: "text-info" },
             ].map((s) => (
               <div key={s.label}>
                 <dt className="text-sm text-muted-foreground">{s.label}</dt>

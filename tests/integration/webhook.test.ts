@@ -381,6 +381,53 @@ describe("POST /n/:publicId - webhook receiver", () => {
       expect(mocks.persistMessage.mock.calls[0][0].payloadJson).toBe('{"a":"x","b":"y"}');
     });
 
+    it("does not store raw text whose dropped duplicate key is nested too deeply for jsonb", async () => {
+      const res = await send(`{"a":${"[".repeat(20_000)}${"]".repeat(20_000)},"a":1}`);
+      expect(res.status).toBe(201);
+      expect(mocks.persistMessage.mock.calls[0][0].payloadJson).toBe('{"a":1}');
+    });
+
+    it("accepts an empty body, for example a heartbeat ping", async () => {
+      const res = await send("", "text/plain");
+      expect(res.status).toBe(201);
+      expect(mocks.persistMessage.mock.calls[0][0]).toMatchObject({ message: "Empty message received.", payload: null });
+    });
+
+    describe("form bodies with a payload field", () => {
+      const FORM = "application/x-www-form-urlencoded";
+      const stored = () => mocks.persistMessage.mock.calls[0][0];
+
+      it("reads the field as the JSON body", async () => {
+        const json = '{"title":"Größe & more","message":"50% done"}';
+        const res = await send(`token=x&${new URLSearchParams({ payload: json })}`, FORM);
+        expect(res.status).toBe(201);
+        expect(stored()).toMatchObject({ title: "Größe & more", message: "50% done", payloadJson: json });
+        expect(stored().payload).toEqual(JSON.parse(json));
+        // The Forward channel sends the JSON on with these headers.
+        expect(stored().headers["content-type"]).toBe("application/json");
+      });
+
+      it("still sanitizes the field", async () => {
+        const res = await send(String(new URLSearchParams({ payload: '{"message":"a\\u0000b"}' })), FORM);
+        expect(res.status).toBe(201);
+        expect(stored().payloadJson).toBe('{"message":"ab"}');
+      });
+
+      it("keeps everything else as text", async () => {
+        for (const [body, type] of [
+          ["payload=hello", FORM],
+          ["payload=%7Bbroken", FORM],
+          ["payload=%5B%7B%7D%5D", FORM],
+          ["a=1&b=2", FORM],
+          ["payload=%7B%22a%22%3A1%7D", "text/plain"],
+        ]) {
+          mocks.persistMessage.mockClear();
+          expect((await send(body, type)).status).toBe(201);
+          expect(stored()).toMatchObject({ message: body, payload: null });
+        }
+      });
+    });
+
     it("answers 400, not 500, for the escape-reassembly body from the review", async () => {
       const res = await send('{"message":"a\\u00\\u000000b"}');
       expect(res.status).toBe(400);

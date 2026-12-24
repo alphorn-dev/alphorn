@@ -6,6 +6,7 @@ import { isRelevantGithubEvent } from "@/lib/github/events";
 import { ingestWebhook } from "@/lib/ingest";
 import { logger as rootLogger } from "@/lib/logger";
 import { requestInfo } from "@pulseward/security/next";
+import { recordAudit } from "@/lib/audit";
 import { security } from "@/lib/security";
 import { getCachedWebhook } from "@/lib/webhook-cache";
 import {
@@ -73,7 +74,10 @@ export async function POST(req: Request) {
 
   if (event === "installation") {
     if (envelope.action === "deleted") {
-      const links = await prisma.githubInstallation.findMany({ where: { installationId } });
+      const links = await prisma.githubInstallation.findMany({
+        where: { installationId },
+        include: { webhook: { select: { name: true } } },
+      });
       if (links.length > 0) {
         const webhookIds = links.map((l) => l.webhookId);
         // Soft-delete keeps the webhooks' message history, like deleting them in the UI.
@@ -84,13 +88,37 @@ export async function POST(req: Request) {
             data: { deletedAt: new Date(), enabled: false },
           }),
         ]);
+        for (const link of links) {
+          await recordAudit({
+            orgId: link.organizationId,
+            actor: { type: "system", label: "GitHub" },
+            action: "github.disconnect",
+            target: { type: "webhook", id: link.webhookId, name: link.webhook.name },
+            context: {},
+          });
+        }
         log.info({ webhookIds }, "GitHub App uninstalled, webhooks removed");
       }
     } else if (envelope.action === "suspend" || envelope.action === "unsuspend") {
-      await prisma.githubInstallation.updateMany({
-        where: { installationId },
-        data: { suspendedAt: envelope.action === "suspend" ? new Date() : null },
+      const suspend = envelope.action === "suspend";
+      // Only the links this event changes: a redelivery writes no second audit row.
+      const links = await prisma.githubInstallation.findMany({
+        where: { installationId, suspendedAt: suspend ? null : { not: null } },
+        include: { webhook: { select: { name: true } } },
       });
+      await prisma.githubInstallation.updateMany({
+        where: { id: { in: links.map((l) => l.id) } },
+        data: { suspendedAt: suspend ? new Date() : null },
+      });
+      for (const link of links) {
+        await recordAudit({
+          orgId: link.organizationId,
+          actor: { type: "system", label: "GitHub" },
+          action: `github.${envelope.action}`,
+          target: { type: "webhook", id: link.webhookId, name: link.webhook.name },
+          context: {},
+        });
+      }
     }
     return ignored("installation lifecycle");
   }

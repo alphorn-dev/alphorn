@@ -46,7 +46,8 @@ function gitlab(kind: string, body: Body): AutoResult {
     tags: tags("gitlab", kind, str(body, "project.name").toLowerCase(), state),
   });
 
-  switch (kind) {
+  // "Confidential Issue Hook" and "Confidential Note Hook" carry the same payload as the public ones.
+  switch (kind.replace(/^confidential_/, "")) {
     case "push":
     case "tag_push": {
       const isTag = kind === "tag_push";
@@ -128,6 +129,25 @@ function gitlab(kind: string, body: Body): AutoResult {
         `Pipeline ${status || "updated"} on ${str(attrs, "ref")}`,
         lines(`${actor} ran pipeline`, ...jobLines, str(attrs, "url")),
         status === "failed" ? 4 : null,
+        status
+      );
+    }
+
+    case "job": {
+      const status = str(body, "build_status");
+      const stage = str(body, "build_stage");
+      const url = str(body, "project.web_url");
+      const id = num(body, "build_id");
+      const allowed = body.build_allow_failure === true;
+      return result(
+        `Job ${str(body, "build_name") || "unknown"} ${status || "updated"} on ${str(body, "ref")}`,
+        lines(
+          stage ? `Stage: ${stage}` : "",
+          // GitLab sends "unknown_failure" for jobs that did not fail.
+          status === "failed" ? `Reason: ${str(body, "build_failure_reason") || "unknown"}${allowed ? " (allowed to fail)" : ""}` : "",
+          url && id !== null ? `${url}/-/jobs/${id}` : url
+        ),
+        status === "failed" && !allowed ? 4 : null,
         status
       );
     }

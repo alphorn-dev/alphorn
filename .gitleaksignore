@@ -1,0 +1,6 @@
+# Made-up values in test fixtures, checked by hand. One finding per line, so new ones still fail CI.
+82562e9238102aa19a9d138b9abf9e68bb4f7e05:tests/unit/webhook-sources/safe.test.ts:generic-api-key:97
+82562e9238102aa19a9d138b9abf9e68bb4f7e05:tests/unit/webhook-sources/helius.test.ts:generic-api-key:46
+82562e9238102aa19a9d138b9abf9e68bb4f7e05:tests/unit/webhook-sources/helius.test.ts:generic-api-key:49
+b32da33bb0fdc6e82ee6a658725b5415d4a6d316:tests/unit/webhook-sources/aws-sns.test.ts:generic-api-key:10
+cf5520f136c5aa49a02755f2a658ff9c45afc06c:tests/unit/api-key.test.ts:generic-api-key:52

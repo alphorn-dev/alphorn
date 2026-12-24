@@ -10,9 +10,10 @@ import { getPaddle } from "@/lib/billing/paddle";
 import { claimPaddleEvent } from "@/lib/billing/paddle-events";
 import { paddleEnv } from "@/lib/billing/env";
 import { getPlanFromPriceId, getMessagePackPriceId } from "@/lib/billing/plans";
-import { limitsForSubscription } from "@/lib/billing/subscription";
+import { enforcePlanLimits } from "@/lib/billing/enforce-limits";
+import { effectivePlan, isPaddleManaged } from "@/lib/billing/subscription";
 import { recordSubscriptionTransition } from "@/lib/billing/subscription-events";
-import { verifyOrganizationSignature } from "@/lib/billing/checkout-signature";
+import { verifyCheckoutSignature } from "@/lib/billing/checkout-signature";
 import { prisma } from "@/lib/db";
 import {
   PayloadTooLargeError,
@@ -21,6 +22,8 @@ import {
 import { logger } from "@/lib/logger";
 import { requestInfo } from "@pulseward/security/next";
 import { security } from "@/lib/security";
+import { recordAudit } from "@/lib/audit";
+import type { AuditAction } from "@/lib/audit-catalog";
 
 const log = logger.child({ module: "paddle-webhook" });
 const PADDLE_WEBHOOK_BODY_LIMIT_BYTES = 256 * 1024;
@@ -81,6 +84,7 @@ export async function POST(request: Request) {
   // Idempotency + handler in one transaction. Inserting PaddleEvent at the
   // start atomically claims the event ID; if the handler throws, the whole
   // transaction rolls back and Paddle's retry will reprocess cleanly.
+  let packChange: PackChange | undefined;
   try {
     await prisma.$transaction(
       async (tx) => {
@@ -88,7 +92,7 @@ export async function POST(request: Request) {
           throw new DuplicateEventError();
         }
 
-        await dispatch(tx, event);
+        packChange = await dispatch(tx, event);
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
@@ -157,6 +161,42 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 
+  // After the commit, never inside the transaction: recordAudit uses its own connection and
+  // must not roll the event back. One row per SubscriptionEvent this event produced.
+  // The event is already applied: a failed read here must not answer 500.
+  try {
+    const transitions = await prisma.subscriptionEvent.findMany({
+      where: { paddleEventId: event.eventId },
+    });
+    for (const t of transitions) {
+      await recordAudit({
+        orgId: t.organizationId,
+        actor: { type: "system", label: "Paddle" },
+        action: `subscription.${t.type}` as AuditAction,
+        target: { type: "subscription", id: t.organizationId },
+        metadata: {
+          fromPlan: t.fromPlan,
+          toPlan: t.toPlan,
+          fromStatus: t.fromStatus,
+          toStatus: t.toStatus,
+        },
+        context: {},
+      });
+    }
+    if (packChange) {
+      await recordAudit({
+        orgId: packChange.orgId,
+        actor: { type: "system", label: "Paddle" },
+        action: `billing.message_pack.${packChange.type}`,
+        target: { type: "subscription", id: packChange.orgId },
+        metadata: { packs: packChange.packs },
+        context: {},
+      });
+    }
+  } catch (err) {
+    log.error({ err, eventId: event.eventId }, "Audit log for paddle event failed");
+  }
+
   log.info(
     { eventId: event.eventId, eventType: event.eventType },
     "Processed paddle webhook event",
@@ -168,18 +208,20 @@ class DuplicateEventError extends Error {}
 class RetryableError extends Error {}
 class RejectedEventError extends Error {}
 
-async function dispatch(tx: Tx, event: EventEntity) {
+/** A change of purchased message packs: no SubscriptionEvent records it, so it is audited on its own. */
+type PackChange = { orgId: string; type: "purchase" | "reset"; packs: number };
+
+async function dispatch(tx: Tx, event: EventEntity): Promise<PackChange | undefined> {
   switch (event.eventType) {
     case EventName.SubscriptionCreated:
     case EventName.SubscriptionUpdated:
     case EventName.SubscriptionActivated:
     case EventName.SubscriptionResumed:
-      await handleSubscriptionUpdate(
+      return handleSubscriptionUpdate(
         tx,
         event.data as SubscriptionNotification,
         event.eventId,
       );
-      break;
 
     case EventName.SubscriptionCanceled:
       await handleSubscriptionStatus(
@@ -209,12 +251,11 @@ async function dispatch(tx: Tx, event: EventEntity) {
       break;
 
     case EventName.TransactionCompleted:
-      await handleTransactionCompleted(
+      return handleTransactionCompleted(
         tx,
         event.data as TransactionNotification,
         event.eventId,
       );
-      break;
 
     default:
       log.info(
@@ -226,9 +267,9 @@ async function dispatch(tx: Tx, event: EventEntity) {
 
 /**
  * The org claimed in checkout customData, if it can be trusted. The browser
- * sets customData, so a claim counts only when it carries our signature
- * (handed to an admin of that org by the billing actions) or when that org is
- * already bound to this event's Paddle customer (subscriptions from before
+ * sets customData, so a claim counts only when it carries our signature for
+ * this customer (handed to an admin of that org by the billing actions) or when that org is
+ * the only one bound to this event's Paddle customer (subscriptions from before
  * signing existed). `refused` is the claimed org id when a claim was ignored.
  */
 async function trustedCustomDataOrg(
@@ -239,15 +280,11 @@ async function trustedCustomDataOrg(
   const fields = customData as Record<string, unknown> | null;
   const claimed = fields?.organizationId;
   if (typeof claimed !== "string") return { orgId: null, refused: null };
-  if (verifyOrganizationSignature(claimed, fields?.organizationSignature)) {
-    return { orgId: claimed, refused: null };
-  }
   if (customerId) {
-    const bound = await tx.subscription.findUnique({
-      where: { organizationId: claimed },
-      select: { paddleCustomerId: true },
-    });
-    if (bound?.paddleCustomerId === customerId) return { orgId: claimed, refused: null };
+    if (verifyCheckoutSignature(claimed, customerId, fields?.organizationSignature)) {
+      return { orgId: claimed, refused: null };
+    }
+    if ((await onlyOrgOfCustomer(tx, customerId)) === claimed) return { orgId: claimed, refused: null };
   }
   return { orgId: null, refused: claimed };
 }
@@ -269,8 +306,8 @@ function refuseUnverifiedClaim(
 }
 
 /**
- * Resolve the org for a subscription event. Falls back from trusted
- * customData → paddleSubscriptionId → paddleCustomerId. Returns null when
+ * Resolve the org for a subscription event. Falls back from
+ * paddleSubscriptionId → trusted customData → paddleCustomerId. Returns null when
  * nothing links it yet; the caller asks Paddle to retry.
  */
 async function resolveOrgIdForSubscription(
@@ -278,84 +315,59 @@ async function resolveOrgIdForSubscription(
   data: SubscriptionNotification,
   eventId: string,
 ): Promise<string | null> {
-  const { orgId: fromCustomData, refused } = await trustedCustomDataOrg(
-    tx,
-    data.customData,
-    data.customerId,
-  );
-  if (fromCustomData) {
-    // Keep the binding consistent even for a trusted claim: reject
-    // permanently if the event's paddleCustomerId is already bound to a
-    // different org, or the claimed org is already bound to a different
-    // paddleCustomerId.
-    const byCustomer = await tx.subscription.findUnique({
-      where: { paddleCustomerId: data.customerId },
-      select: { organizationId: true },
-    });
-    if (byCustomer && byCustomer.organizationId !== fromCustomData) {
-      throw new RejectedEventError(
-        `customData.organizationId=${fromCustomData} does not match org ${byCustomer.organizationId} already linked to paddleCustomerId=${data.customerId}`,
-      );
-    }
-    const claimedOrg = await tx.subscription.findUnique({
-      where: { organizationId: fromCustomData },
-      select: { paddleCustomerId: true },
-    });
-    if (
-      claimedOrg?.paddleCustomerId &&
-      claimedOrg.paddleCustomerId !== data.customerId
-    ) {
-      throw new RejectedEventError(
-        `org ${fromCustomData} is linked to paddleCustomerId=${claimedOrg.paddleCustomerId}, event carried ${data.customerId}`,
-      );
-    }
-    return fromCustomData;
-  }
-
   const bySubId = await tx.subscription.findUnique({
     where: { paddleSubscriptionId: data.id },
     select: { organizationId: true },
   });
   if (bySubId) return bySubId.organizationId;
 
-  const byCustomerId = await tx.subscription.findUnique({
-    where: { paddleCustomerId: data.customerId },
-    select: { organizationId: true },
-  });
-  if (byCustomerId) return byCustomerId.organizationId;
-
+  const { orgId: fromCustomData, refused } = await trustedCustomDataOrg(
+    tx,
+    data.customData,
+    data.customerId,
+  );
+  if (fromCustomData) return fromCustomData;
   if (refused) refuseUnverifiedClaim(refused, data.customerId, eventId);
-  return null;
+
+  return onlyOrgOfCustomer(tx, data.customerId);
+}
+
+/** One Paddle customer can pay for several projects: it identifies one only when it is the only one. */
+async function onlyOrgOfCustomer(tx: Tx, customerId: string): Promise<string | null> {
+  const orgs = await tx.subscription.findMany({
+    where: { paddleCustomerId: customerId },
+    select: { organizationId: true },
+    take: 2,
+  });
+  return orgs.length === 1 ? orgs[0].organizationId : null;
 }
 
 /**
  * True when the org is already bound to a different Paddle subscription that
- * still runs (active, or cancelled but not yet past its period end). Events
- * from a second subscription (double checkout, stale tab) must not overwrite
- * the live one, or the org flips between plans as each one renews.
+ * still runs. Events from a second subscription (double checkout, stale tab)
+ * must not overwrite the live one, or the org flips between plans as each one
+ * renews.
  */
 function belongsToOtherLiveSubscription(
-  existing: {
-    paddleSubscriptionId: string | null;
-    status: string;
-    currentPeriodEnd: Date | null;
-  } | null,
+  existing: Parameters<typeof isPaddleManaged>[0] | null,
   subscriptionId: string,
 ): boolean {
-  if (!existing?.paddleSubscriptionId || existing.paddleSubscriptionId === subscriptionId) {
-    return false;
-  }
-  const ended =
-    existing.status === "cancelled" &&
-    (!existing.currentPeriodEnd || existing.currentPeriodEnd.getTime() <= Date.now());
-  return !ended;
+  return !!existing && existing.paddleSubscriptionId !== subscriptionId && isPaddleManaged(existing);
+}
+
+/**
+ * True when the org has moved on from this subscription (a manual plan or a newer subscription):
+ * its end, reported late, must not end what replaced it.
+ */
+function isReleased(existing: { paddleSubscriptionId: string | null } | null, subscriptionId: string): boolean {
+  return !!existing && existing.paddleSubscriptionId !== subscriptionId;
 }
 
 async function handleSubscriptionUpdate(
   tx: Tx,
   data: SubscriptionNotification,
   paddleEventId: string,
-) {
+): Promise<PackChange | undefined> {
   const organizationId = await resolveOrgIdForSubscription(tx, data, paddleEventId);
   if (!organizationId) {
     // The checkout's customData is the only authoritative source for the
@@ -409,6 +421,8 @@ async function handleSubscriptionUpdate(
       paddleUpdatedAt: true,
       plan: true,
       status: true,
+      manualPlanExpiresAt: true,
+      purchasedPacks: true,
     },
   });
 
@@ -424,7 +438,7 @@ async function handleSubscriptionUpdate(
   // Enterprise plans are manual-only and never bound to a Paddle subscription.
   // If a webhook somehow resolves to an enterprise org (e.g. a stray checkout
   // with our organizationId in customData), refuse to overwrite it.
-  if (existing?.plan === "enterprise") {
+  if (existing && effectivePlan(existing) === "enterprise") {
     log.warn(
       { organizationId, subscriptionId: data.id },
       "Refusing to overwrite enterprise plan from Paddle webhook",
@@ -450,10 +464,18 @@ async function handleSubscriptionUpdate(
     return;
   }
 
+  if (rawStatus === "canceled" && isReleased(existing, data.id)) {
+    log.info({ organizationId, subscriptionId: data.id }, "Ignoring the end of a released subscription");
+    return;
+  }
+
+  // A new subscription also starts a new period: the ended one may have left no period start.
   const billingPeriodChanged =
-    existing?.currentPeriodStart &&
-    periodStart &&
-    existing.currentPeriodStart.getTime() !== periodStart.getTime();
+    !!existing &&
+    ((!!existing.paddleSubscriptionId && existing.paddleSubscriptionId !== data.id) ||
+      (!!existing.currentPeriodStart &&
+        !!periodStart &&
+        existing.currentPeriodStart.getTime() !== periodStart.getTime()));
 
   await tx.subscription.upsert({
     where: { organizationId },
@@ -496,56 +518,8 @@ async function handleSubscriptionUpdate(
     { organizationId, subscriptionId: data.id, plan, billingPeriodChanged },
     "Subscription updated",
   );
-}
-
-// On a plan downgrade, soft-disable the oldest-kept webhooks/channels that
-// exceed the new plan's limit. A no-op when the plan allows more than is
-// currently enabled (upgrades, steady-state) because the skip() returns no
-// rows.
-async function enforcePlanLimits(tx: Tx, organizationId: string) {
-  const sub = await tx.subscription.findUnique({
-    where: { organizationId },
-  });
-  if (!sub) return;
-
-  const limits = limitsForSubscription(sub);
-
-  if (limits.webhooks !== null) {
-    const excess = await tx.webhook.findMany({
-      where: { organizationId, enabled: true, deletedAt: null },
-      orderBy: { createdAt: "asc" },
-      skip: limits.webhooks,
-      select: { id: true },
-    });
-    if (excess.length > 0) {
-      await tx.webhook.updateMany({
-        where: { id: { in: excess.map((w) => w.id) } },
-        data: { enabled: false },
-      });
-      log.info(
-        { organizationId, count: excess.length, limit: limits.webhooks },
-        "Disabled over-quota webhooks after plan change",
-      );
-    }
-  }
-
-  if (limits.channels !== null) {
-    const excess = await tx.channel.findMany({
-      where: { organizationId, enabled: true, deletedAt: null },
-      orderBy: { createdAt: "asc" },
-      skip: limits.channels,
-      select: { id: true },
-    });
-    if (excess.length > 0) {
-      await tx.channel.updateMany({
-        where: { id: { in: excess.map((c) => c.id) } },
-        data: { enabled: false },
-      });
-      log.info(
-        { organizationId, count: excess.length, limit: limits.channels },
-        "Disabled over-quota channels after plan change",
-      );
-    }
+  if (billingPeriodChanged && existing.purchasedPacks > 0) {
+    return { orgId: organizationId, type: "reset", packs: existing.purchasedPacks };
   }
 }
 
@@ -571,6 +545,7 @@ async function handleSubscriptionStatus(
       status: true,
       paddleSubscriptionId: true,
       currentPeriodEnd: true,
+      manualPlanExpiresAt: true,
     },
   });
 
@@ -578,6 +553,15 @@ async function handleSubscriptionStatus(
     log.warn(
       { organizationId, subscriptionId: data.id, liveSubscriptionId: existing?.paddleSubscriptionId, status },
       "Ignoring status event from a second Paddle subscription",
+    );
+    return;
+  }
+
+  // As in handleSubscriptionUpdate: enterprise plans are manual-only.
+  if (existing && effectivePlan(existing) === "enterprise") {
+    log.warn(
+      { organizationId, subscriptionId: data.id, status },
+      "Refusing to change enterprise plan status from Paddle webhook",
     );
     return;
   }
@@ -594,6 +578,11 @@ async function handleSubscriptionStatus(
     return;
   }
 
+  if (status === "cancelled" && isReleased(existing, data.id)) {
+    log.info({ organizationId, subscriptionId: data.id }, "Ignoring the end of a released subscription");
+    return;
+  }
+
   await tx.subscription.upsert({
     where: { organizationId },
     create: {
@@ -604,7 +593,13 @@ async function handleSubscriptionStatus(
       status,
       paddleUpdatedAt,
     },
-    update: { status, paddleUpdatedAt },
+    update: {
+      status,
+      paddleUpdatedAt,
+      // Ended now, also when Paddle support cancelled mid-period: the stored period end
+      // would keep the plan and block a new subscription until then.
+      ...(status === "cancelled" ? { currentPeriodEnd: new Date() } : {}),
+    },
   });
 
   // Status-change webhooks never touch the plan - keep from/to identical so
@@ -631,7 +626,7 @@ async function handleTransactionCompleted(
   tx: Tx,
   data: TransactionNotification,
   paddleEventId: string,
-) {
+): Promise<PackChange | undefined> {
   const messagePackPriceId = getMessagePackPriceId();
   if (!messagePackPriceId) return;
 
@@ -657,28 +652,37 @@ async function handleTransactionCompleted(
     });
     orgId = bySub?.organizationId ?? null;
   }
-  if (!orgId && data.customerId) {
-    const byCustomer = await tx.subscription.findUnique({
-      where: { paddleCustomerId: data.customerId },
-      select: { organizationId: true },
-    });
-    orgId = byCustomer?.organizationId ?? null;
-  }
-
   if (!orgId && refused) refuseUnverifiedClaim(refused, data.customerId, paddleEventId);
+  if (!orgId && data.customerId) orgId = await onlyOrgOfCustomer(tx, data.customerId);
   if (!orgId) {
     throw new RetryableError(
       `Cannot resolve organizationId for transaction ${data.id}`,
     );
   }
 
+  const sub = await tx.subscription.findUnique({
+    where: { organizationId: orgId },
+    select: { status: true, currentPeriodStart: true, currentPeriodEnd: true },
+  });
+  const paidAt = data.billedAt ? new Date(data.billedAt) : new Date();
+  // Bought after the period ended, but the renewal event is still on its way: start the next
+  // period here (Paddle starts it where the last one ended), or that event resets this pack.
+  const renewalPending =
+    sub?.currentPeriodStart &&
+    sub.currentPeriodEnd &&
+    sub.status !== "cancelled" &&
+    sub.currentPeriodStart < sub.currentPeriodEnd &&
+    sub.currentPeriodEnd <= paidAt;
   await tx.subscription.update({
     where: { organizationId: orgId },
-    data: { purchasedPacks: { increment: totalPacks } },
+    data: renewalPending
+      ? { currentPeriodStart: sub.currentPeriodEnd, purchasedPacks: totalPacks }
+      : { purchasedPacks: { increment: totalPacks } },
   });
 
   log.info(
     { organizationId: orgId, packs: totalPacks },
     "Message pack transaction confirmed",
   );
+  return { orgId, type: "purchase", packs: totalPacks };
 }

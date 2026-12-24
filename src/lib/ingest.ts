@@ -28,6 +28,10 @@ const SUSPECT_NUMBER = /(?<!\d)\d{300}|[:,[]\s*-?[\d.]+[eE][+-]?\d{4}/;
 // parsed body is clean: a duplicate key's earlier value is dropped by JSON.parse.
 const SUSPECT_ESCAPE = /\\u0000|\\u[dD][89a-fA-F]/;
 
+// Nesting a dropped duplicate key can hide the same way; jsonb runs out of stack at some
+// thousand levels. Counts opening brackets only: a payload with many objects just costs a re-serialize.
+const MAX_RAW_BRACKETS = 1000;
+
 class UnstorableJsonError extends Error {}
 
 // Items of one JSON array body. Each becomes a message of its own and counts against the
@@ -171,10 +175,20 @@ export async function ingestWebhook({
   const declaredJson = contentType.includes("json");
   let bodies: Record<string, unknown>[] | null = null;
   let batch = false;
-  if (declaredJson || /^\s*[{[]/.test(rawBody)) {
+  // GitHub (content type "form") and older Slack senders post the JSON object in a form field.
+  let jsonText = rawBody;
+  let fromForm = false;
+  if (contentType.includes("x-www-form-urlencoded") && /(?:^|&)payload=/.test(rawBody)) {
+    const field = new URLSearchParams(rawBody).get("payload") ?? "";
+    if (/^\s*\{/.test(field)) {
+      jsonText = field;
+      fromForm = true;
+    }
+  }
+  if (declaredJson || /^\s*[{[]/.test(jsonText)) {
     let parsed: unknown;
     try {
-      parsed = rawBody ? JSON.parse(rawBody) : null;
+      parsed = jsonText ? JSON.parse(jsonText) : null;
     } catch {
       if (declaredJson) {
         logger.info({ webhookId: webhook.id, contentType }, "Invalid JSON body");
@@ -236,24 +250,23 @@ export async function ingestWebhook({
   req.headers.forEach((value, key) => {
     headers[key] = value;
   });
+  // The Forward channel sends the stored JSON object with these headers, not the form.
+  if (fromForm && bodies) headers["content-type"] = "application/json";
 
   type Extracted = { title: string | null; message: string; priority: number | null; tags: string[] };
   // Extraction and filters for every item run before anything is stored, so only the
   // database can still fail between two items of a batch.
-  const prepare = (extracted: Extracted, payload: Record<string, unknown> | null, payloadJson?: string) => ({
-    ...extracted,
-    payload,
-    payloadJson,
-    channelIds: webhook.channels
-      .filter(
-        (wc) =>
-          wc.enabled &&
-          wc.channel.enabled &&
-          evaluateFilter({ ...extracted, payload }, wc.filter as FilterDefinition | null)
-      )
-      .map((wc) => wc.channelId),
-  });
-  const store = async (item: ReturnType<typeof prepare>): Promise<string> => {
+  const prepare = async (extracted: Extracted, payload: Record<string, unknown> | null, payloadJson?: string) => {
+    const channelIds: string[] = [];
+    for (const wc of webhook.channels) {
+      if (!wc.enabled || !wc.channel.enabled) continue;
+      // One filter can take over 100 ms of CPU (see filter/regex.ts): let other requests in between.
+      if (wc.filter) await new Promise((resolve) => setImmediate(resolve));
+      if (evaluateFilter({ ...extracted, payload }, wc.filter as FilterDefinition | null)) channelIds.push(wc.channelId);
+    }
+    return { ...extracted, payload, payloadJson, channelIds };
+  };
+  const store = async (item: Awaited<ReturnType<typeof prepare>>): Promise<string> => {
     const { messageId } = await persistMessageAndEnqueueDeliveries({
       webhookId: webhook.id,
       ...item,
@@ -268,11 +281,12 @@ export async function ingestWebhook({
   };
 
   if (!bodies) {
-    const messageId = await store(prepare(extractFromText(rawBody.toWellFormed(), req.headers), null));
+    const messageId = await store(await prepare(extractFromText(rawBody.toWellFormed(), req.headers), null));
     return NextResponse.json({ messageId }, { status: 201 });
   }
 
-  const items = bodies.map((body, i) => {
+  const items: Awaited<ReturnType<typeof prepare>>[] = [];
+  for (const [i, body] of bodies.entries()) {
     const extracted = extractFromPayload({
       body,
       headers,
@@ -287,15 +301,19 @@ export async function ingestWebhook({
       fallback: isSlackPayload(body) ? normalizeSlackPayload(body) : undefined,
     });
     // Reuse the raw request text for the jsonb insert instead of re-serializing
-    // the parsed object. Only safe when the payload is exactly JSON.parse(rawBody)
+    // the parsed object. Only safe when the payload is exactly JSON.parse(jsonText)
     // (a single plain object, not a batch item) that sanitizeParsedBody left
-    // untouched and that has no suspect number literals or escapes.
+    // untouched and that has no suspect number literals, escapes or nesting.
     const payloadJson =
-      batch || changed[i] || SUSPECT_NUMBER.test(rawBody) || SUSPECT_ESCAPE.test(rawBody)
+      batch ||
+      changed[i] ||
+      SUSPECT_NUMBER.test(jsonText) ||
+      SUSPECT_ESCAPE.test(jsonText) ||
+      jsonText.split(/[[{]/, MAX_RAW_BRACKETS + 1).length > MAX_RAW_BRACKETS
         ? JSON.stringify(body)
-        : rawBody;
-    return prepare(extracted, body, payloadJson);
-  });
+        : jsonText;
+    items.push(await prepare(extracted, body, payloadJson));
+  }
 
   // ponytail: items are stored one after another, not in one transaction. A database error
   // mid-batch answers 500 with the earlier items stored, so a sender's retry repeats them.

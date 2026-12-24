@@ -220,6 +220,14 @@ function PagerDuty(props: IconProps) {
   );
 }
 
+function JiraServiceManagement(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" {...props}>
+      <path d="M13.5 2 4 13.5h6.5L9 22l10-12h-6.5L13.5 2z" fill="#2684FF" />
+    </svg>
+  );
+}
+
 function Opsgenie(props: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" {...props}>
@@ -300,6 +308,7 @@ const iconMap: Record<string, React.FC<IconProps>> = {
   zulip: Zulip,
   pagerduty: PagerDuty,
   opsgenie: Opsgenie,
+  "jira-service-management": JiraServiceManagement,
   sendgrid: SendGrid,
   mailgun: Mailgun,
   vonage: Vonage,

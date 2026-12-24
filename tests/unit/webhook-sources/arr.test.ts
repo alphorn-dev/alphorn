@@ -243,3 +243,23 @@ describe("arrSource: malformed payloads", () => {
     expect(result.title).not.toContain("function");
   });
 });
+
+describe("arrSource: file events", () => {
+  const message = (body: Record<string, unknown>) => arrSource.extract({ instanceName: "Sonarr", ...body }, {}).message;
+
+  it("lists renamed files, at most 10", () => {
+    const renamedEpisodeFiles = Array.from({ length: 12 }, (_, i) => ({ relativePath: `S01E${i}.mkv` }));
+    const text = message({ eventType: "Rename", renamedEpisodeFiles });
+    expect(text.split("\n")).toHaveLength(11);
+    expect(text).toContain("- S01E0.mkv");
+    expect(text).toContain("and 2 more");
+  });
+
+  it("says what a deletion removed", () => {
+    expect(message({ eventType: "SeriesDelete", deletedFiles: true })).toBe("Files on disk: deleted");
+    expect(message({ eventType: "MovieDelete", deletedFiles: false })).toBe("Files on disk: kept");
+    expect(
+      message({ eventType: "EpisodeFileDelete", episodeFile: { relativePath: "a.mkv" }, deleteReason: "manual" })
+    ).toBe("a.mkv\nReason: manual");
+  });
+});

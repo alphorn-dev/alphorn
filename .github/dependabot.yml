@@ -1,7 +1,12 @@
 version: 2
 updates:
   - package-ecosystem: npm # pnpm-lock.yaml (pnpm v12 is supported)
-    directory: /
+    directories:
+      - /
+      - /docker/prisma-cli
+    groups:
+      prisma: # same versions in both directories, see tests/unit/prisma-cli-lock.test.ts
+        patterns: [prisma, "@prisma/*", dotenv]
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

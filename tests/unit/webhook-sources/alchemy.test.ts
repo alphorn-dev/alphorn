@@ -334,3 +334,11 @@ describe("fromBaseUnits", () => {
     expect(fromBaseUnits("1", 36)).toBe(`0.${"0".repeat(35)}1`);
   });
 });
+
+describe("huge arrays", () => {
+  it("does not overflow the call stack, and still tags every distinct asset", () => {
+    const activity = Array.from({ length: 200_000 }, (_, i) => ({ asset: i === 150_000 ? "WETH" : "USDC" }));
+    const body = { webhookId: "wh_1", type: "ADDRESS_ACTIVITY", event: { network: "ETH_MAINNET", activity } };
+    expect(alchemySource.extract(body, {}).tags).toEqual(["alchemy", "address_activity", "eth_mainnet", "usdc", "weth"]);
+  });
+});

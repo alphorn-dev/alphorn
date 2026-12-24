@@ -4,6 +4,7 @@ import { fetchWithTimeout } from "./fetch";
 import { throwIfNotOk } from "./errors";
 import { mapPriorityScale } from "@/lib/filter/schema";
 import { truncate } from "./truncate";
+import { idempotencyKey } from "./utils";
 import { meta } from "./pagerduty.meta";
 
 const PAGERDUTY_PRIORITY_SCALE = ["info", "info", "warning", "error", "critical"] as const;
@@ -21,7 +22,7 @@ const configSchema = z.object({
 registerChannel({
   ...meta,
   configSchema,
-  async send(config, notification) {
+  async send(config, notification, context) {
     const { routingKey, severity } = config;
     const pdSeverity = mapPriorityScale(notification.priority, PAGERDUTY_PRIORITY_SCALE, severity);
 
@@ -31,6 +32,7 @@ registerChannel({
       body: JSON.stringify({
         routing_key: routingKey,
         event_action: "trigger",
+        dedup_key: idempotencyKey(context),
         payload: {
           summary: truncate(
             notification.title

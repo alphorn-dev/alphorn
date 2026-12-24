@@ -49,7 +49,7 @@ export default function EditChannelForm({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [connectionCount, setConnectionCount] = useState<number | null>(null);
+  const [connections, setConnections] = useState<Awaited<ReturnType<typeof getSseConnectionCount>>>(null);
   const [publicId, setPublicId] = useState(initialChannel.publicId);
   const origin = useSyncExternalStore(
     () => () => {},
@@ -59,7 +59,7 @@ export default function EditChannelForm({
 
   useEffect(() => {
     if (initialChannel.type !== "sse") return;
-    const poll = () => getSseConnectionCount(initialChannel.id).then(setConnectionCount).catch(() => {});
+    const poll = () => getSseConnectionCount(initialChannel.id).then(setConnections).catch(() => {});
     poll();
     const interval = setInterval(poll, 5000);
     return () => clearInterval(interval);
@@ -151,13 +151,14 @@ export default function EditChannelForm({
             <Label>{enabled ? "Active" : "Disabled"}</Label>
           </div>
 
-          {initialChannel.type === "sse" && connectionCount !== null && (
+          {initialChannel.type === "sse" && connections !== null && (
             <div className="flex items-center gap-2">
-              <span className={`inline-block size-2 rounded-full ${connectionCount > 0 ? "bg-success" : "bg-muted-foreground/40"}`} />
+              <span className={`inline-block size-2 rounded-full ${connections.count > 0 ? "bg-success" : "bg-muted-foreground/40"}`} />
               <span className="text-sm text-muted-foreground">
-                {connectionCount === 0
+                {connections.count === 0
                   ? "No active connections"
-                  : `${connectionCount} active connection${connectionCount !== 1 ? "s" : ""}`}
+                  : `${connections.count} active connection${connections.count !== 1 ? "s" : ""}`}
+                {connections.thisInstanceOnly && " on this server"}
               </span>
             </div>
           )}
@@ -186,7 +187,7 @@ export default function EditChannelForm({
                   onConfirm={async () => {
                     try {
                       setPublicId(unwrap(await regenerateChannelPublicId(initialChannel.id)));
-                      setConnectionCount(0);
+                      setConnections((c) => c && { ...c, count: 0 });
                       toast.success("Stream URL regenerated");
                     } catch (err) {
                       showError(err, "Failed to regenerate stream URL");

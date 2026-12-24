@@ -4,25 +4,11 @@ import {
   num,
   lines,
   tags,
+  formatMinorUnits,
   type AutoSource,
   type Body,
   type AutoResult,
 } from "./util";
-
-function formatAmount(amount: number, currency: string): string {
-  try {
-    const formatter = new Intl.NumberFormat("en", {
-      style: "currency",
-      currency: currency.toUpperCase(),
-    });
-    // Stripe amounts are in the currency's minor unit (cents, or whole yen).
-    const digits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
-    return formatter.format(amount / 10 ** digits);
-  } catch {
-    // Unknown ISO code from an untrusted payload.
-    return `${amount} ${currency}`;
-  }
-}
 
 function stripe(body: Body): AutoResult {
   const type = str(body, "type");
@@ -33,7 +19,7 @@ function stripe(body: Body): AutoResult {
   return {
     title: `Stripe: ${type.replace(/[._]/g, " ")}`,
     message: lines(
-      amount !== null && currency ? formatAmount(amount, currency) : "",
+      amount !== null && currency ? formatMinorUnits(amount, currency) : "",
       str(obj, "description"),
       str(obj, "id")
     ),

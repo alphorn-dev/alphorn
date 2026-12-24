@@ -1,7 +1,11 @@
 import { getQueue, DELIVERY_QUEUE } from "@/lib/queue";
 import { DeliveryRetryError, handleDelivery, type DeliveryJobData } from "./deliver";
+import { handleFailureAlert } from "./failure-alert";
+import { FAILURE_ALERT_QUEUE, type FailureAlertJobData } from "./failure-notifier";
 import { startSweep } from "./sweep";
-import { startRetentionSweep } from "./retention";
+import { startAuditRetention, startRetentionSweep } from "./retention";
+import { startPlanExpiry } from "./plan-expiry";
+import { startQuotaWarnings } from "./quota-warning";
 import type { Job } from "pg-boss";
 import { logger } from "@/lib/logger";
 
@@ -24,13 +28,24 @@ export async function startWorker() {
   };
   // createQueue is a no-op for an existing queue, so changed options would
   // never reach a deployed database without the updateQueue.
-  await queue.createQueue(DELIVERY_QUEUE, options);
-  await queue.updateQueue(DELIVERY_QUEUE, options);
+  for (const name of [DELIVERY_QUEUE, FAILURE_ALERT_QUEUE]) {
+    await queue.createQueue(name, options);
+    await queue.updateQueue(name, options);
+  }
 
   const concurrency = Number(process.env.WORKER_CONCURRENCY) || 20;
   await queue.work<DeliveryJobData>(
     DELIVERY_QUEUE,
-    { localConcurrency: concurrency },
+    // With NOTIFY on, a slot otherwise sleeps out the 30 s backstop poll after every job, even
+    // with more jobs waiting: one insert of many jobs sends a single notification.
+    // The group is the channel: one with a hanging target gets at most a quarter of the slots, the
+    // rest stay free for the other channels. Jobs without a group (queued by an older version) are
+    // not limited.
+    {
+      localConcurrency: concurrency,
+      localGroupConcurrency: Math.ceil(concurrency / 4),
+      burstWhenBatchFull: true,
+    },
     async (jobs: Job<DeliveryJobData>[]) => {
       await Promise.all(
         jobs.map(async (job) => {
@@ -49,8 +64,30 @@ export async function startWorker() {
     }
   );
 
+  // Apart from the deliveries: a backlog of them must not hold up the alert about it. One slot per
+  // alert channel, so a hanging one does not block the others.
+  await queue.work<FailureAlertJobData>(
+    FAILURE_ALERT_QUEUE,
+    { localConcurrency: 2, localGroupConcurrency: 1, burstWhenBatchFull: true },
+    async (jobs: Job<FailureAlertJobData>[]) => {
+      for (const job of jobs) {
+        try {
+          await handleFailureAlert(job.data);
+        } catch (err) {
+          if (!(err instanceof DeliveryRetryError)) {
+            logger.error({ err, component: "worker", channelId: job.data.channelId }, "Failure notification job failed");
+          }
+          throw err;
+        }
+      }
+    },
+  );
+
   startSweep();
   startRetentionSweep();
+  startAuditRetention();
+  startPlanExpiry();
+  startQuotaWarnings();
 
   logger.info({ component: "worker", concurrency }, "Worker started");
 }

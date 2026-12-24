@@ -1,4 +1,4 @@
-import { getMessagesForOrg, getAllTagsForOrg, getWebhooksForSend } from "./actions";
+import { getMessagesForOrg, getAllTagsForOrg, getWebhooksForFilter } from "./actions";
 import type { MessageFilters } from "./actions";
 import { SendMessageDialog } from "./send-message-dialog";
 import { MessagesTable } from "./messages-table";
@@ -14,7 +14,7 @@ export default async function MessagesPage({
   const [result, allTags, webhooks, channels, role] = await Promise.all([
     getMessagesForOrg(params),
     getAllTagsForOrg(),
-    getWebhooksForSend(),
+    getWebhooksForFilter(),
     getChannelsForOrg(),
     getMemberRole(),
   ]);
@@ -35,12 +35,13 @@ export default async function MessagesPage({
       <MessagesTable
         messages={result.messages}
         total={result.total}
+        totalCapped={result.totalCapped}
         page={result.page}
         pageSize={result.pageSize}
         allTags={allTags}
         webhooks={webhooks}
         channels={channels.map((c) => ({ id: c.id, name: c.name }))}
-        filters={params}
+        filters={result.filters}
       />
     </div>
   );

@@ -60,6 +60,10 @@ export function WebhookChannels({ webhookId, channels: initialChannels, isAdminO
       setAllChannels(chs.map((c) => ({ id: c.id, name: c.name, type: c.type })));
       setAvailableTags(tags);
       setLoadingOptions(false);
+    }).catch((err) => {
+      showError(err, "Failed to load channels");
+      setLoadingOptions(false);
+      setEditing(false);
     });
   }
 
@@ -106,6 +110,14 @@ export function WebhookChannels({ webhookId, channels: initialChannels, isAdminO
           selectedChannels.map((s) => [s.channelId, s.filter])
         ),
       }));
+      setChannels((prev) =>
+        selectedChannels.flatMap((s) => {
+          const channel = allChannels.find((c) => c.id === s.channelId);
+          if (!channel) return [];
+          const enabled = prev.find((wc) => wc.channelId === s.channelId)?.enabled ?? true;
+          return [{ channelId: s.channelId, enabled, filter: s.filter, channel }];
+        })
+      );
       toast.success("Channels updated");
       setEditing(false);
     } catch (err) {

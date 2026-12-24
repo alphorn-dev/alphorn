@@ -7,6 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { getChannelMeta } from "@/channels/meta";
 import { ChannelIcon } from "@/components/channel-icons";
 import { Filter, ChevronDown, ChevronUp } from "lucide-react";
 import type { ChannelSelection, FilterDefinition } from "@/lib/filter/schema";
@@ -89,7 +90,9 @@ export function ChannelSelector({
               <ChannelIcon icon={ch.type} className="h-5 w-5 shrink-0" />
               <div className="flex-1">
                 <Label className="cursor-pointer font-medium">{ch.name}</Label>
-                <p className="text-xs text-muted-foreground">{ch.type}</p>
+                <p className="text-xs text-muted-foreground">
+                  {getChannelMeta(ch.type)?.displayName ?? ch.type}
+                </p>
               </div>
               {isSelected && (
                 <div className="flex items-center gap-1">

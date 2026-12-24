@@ -10,6 +10,8 @@ function createBoss(): PgBoss {
   if (!globalForPgBoss.pgBoss) {
     globalForPgBoss.pgBoss = new PgBoss({
       connectionString: process.env.DATABASE_URL!,
+      // On top of Prisma's DATABASE_POOL_SIZE, in every process (pg-boss's own default is 10).
+      max: 5,
       // LISTEN/NOTIFY wakes workers on new jobs instead of polling every ~2s,
       // giving sub-second pickup with near-zero idle DB load. Requires the
       // delivery queue's notify:true (see src/worker/index.ts). Holds one

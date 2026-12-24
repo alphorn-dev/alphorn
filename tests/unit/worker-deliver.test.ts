@@ -1,13 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   findDelivery: vi.fn(),
   updateDelivery: vi.fn(),
   updateManyDelivery: vi.fn(),
+  findMessage: vi.fn(),
   getChannel: vi.fn(),
   notifyFailure: vi.fn(),
   loggerChild: vi.fn(),
-  enforceRateLimit: vi.fn(),
+  reserveSlot: vi.fn(),
   queueInsert: vi.fn(),
 }));
 
@@ -18,18 +19,11 @@ vi.mock("@/lib/db", () => ({
       update: mocks.updateDelivery,
       updateMany: mocks.updateManyDelivery,
     },
+    message: { findUnique: mocks.findMessage },
   },
 }));
 
-vi.mock("@/lib/rate-limit", () => ({
-  enforceRateLimit: mocks.enforceRateLimit,
-  RateLimitError: class RateLimitError extends Error {
-    constructor(public readonly retryAfterMs: number) {
-      super("Rate limit exceeded");
-      this.name = "RateLimitError";
-    }
-  },
-}));
+vi.mock("@/lib/rate-limit", () => ({ reserveSlot: mocks.reserveSlot }));
 
 vi.mock("@/lib/queue", () => ({
   getQueue: async () => ({ insert: mocks.queueInsert }),
@@ -56,12 +50,15 @@ vi.mock("@/lib/logger", () => {
   return { logger };
 });
 
+const failedAt = new Date("2026-04-08T12:00:00Z");
+
 function makeDelivery(overrides: Record<string, unknown> = {}) {
   return {
     id: "del_1",
     channelId: "ch_1",
     messageId: "msg_1",
     attempts: 0,
+    createdAt: new Date(Date.now() - 3_600_000),
     channel: {
       id: "ch_1",
       type: "slack",
@@ -89,7 +86,9 @@ describe("handleDelivery", () => {
     mocks.updateManyDelivery.mockReset().mockResolvedValue({ count: 1 });
     mocks.getChannel.mockReset();
     mocks.notifyFailure.mockReset();
-    mocks.enforceRateLimit.mockReset().mockResolvedValue(undefined);
+    // The content is loaded separately; same row as in the delivery fixture.
+    mocks.findMessage.mockReset().mockImplementation(async () => (await mocks.findDelivery())?.message);
+    mocks.reserveSlot.mockReset().mockResolvedValue(0);
     mocks.queueInsert.mockReset().mockResolvedValue(undefined);
   });
 
@@ -114,7 +113,7 @@ describe("handleDelivery", () => {
   it("rethrows a database error from the rate-limit check unchanged", async () => {
     mocks.findDelivery.mockResolvedValue(makeDelivery()); // slack is rate-limited
     const dbError = new Error("connection terminated");
-    mocks.enforceRateLimit.mockRejectedValue(dbError);
+    mocks.reserveSlot.mockRejectedValue(dbError);
 
     const { handleDelivery } = await import("@/worker/deliver");
 
@@ -144,7 +143,7 @@ describe("handleDelivery", () => {
   it("marks the delivery failed when the channel type is unknown", async () => {
     mocks.findDelivery.mockResolvedValue(makeDelivery());
     mocks.getChannel.mockReturnValue(undefined);
-    mocks.updateDelivery.mockResolvedValue({});
+    mocks.updateDelivery.mockResolvedValue({ updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
     await handleDelivery({ deliveryId: "del_1" });
@@ -168,50 +167,160 @@ describe("handleDelivery", () => {
         lastError: "Unknown channel type: slack",
       },
     });
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
   });
 
-  it("releases the claim and reschedules without sending when the channel is throttled", async () => {
-    mocks.findDelivery.mockResolvedValue(makeDelivery()); // channel type "slack" is rate-limited
+  describe("throttle", () => {
+    const now = new Date("2026-04-08T12:00:00Z").getTime();
     const send = vi.fn();
-    mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({});
-    const { RateLimitError } = await import("@/lib/rate-limit");
-    mocks.enforceRateLimit.mockRejectedValue(new RateLimitError(3000));
 
-    const { handleDelivery } = await import("@/worker/deliver");
-    await handleDelivery({ deliveryId: "del_1", trace: ["pub_1"] });
-
-    // Not sent, not failed.
-    expect(send).not.toHaveBeenCalled();
-    expect(mocks.notifyFailure).not.toHaveBeenCalled();
-    // Claim released: back to PENDING, attempt increment undone.
-    expect(mocks.updateDelivery).toHaveBeenCalledWith({
-      where: { id: "del_1" },
-      data: { status: "PENDING", attempts: { decrement: 1 } },
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+      send.mockReset().mockResolvedValue(undefined);
+      mocks.findDelivery.mockResolvedValue(makeDelivery()); // channel type "slack" is rate-limited
+      mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
+      mocks.updateDelivery.mockResolvedValue({});
     });
-    // Rescheduled with a delay, preserving the trace.
-    expect(mocks.queueInsert).toHaveBeenCalledWith("delivery", [
-      { data: { deliveryId: "del_1", trace: ["pub_1"] }, startAfter: 3 },
-    ]);
+    afterEach(() => vi.useRealTimers());
+
+    it("releases the claim and queues one job for the reserved slot, without loading the payload", async () => {
+      mocks.reserveSlot.mockResolvedValue(now + 90_000);
+
+      const { handleDelivery } = await import("@/worker/deliver");
+      await handleDelivery({ deliveryId: "del_1", trace: ["pub_1"] });
+
+      expect(mocks.reserveSlot).toHaveBeenCalledWith("channel-slot:ch_1", 60, 60_000, now + 23 * 3_600_000);
+      expect(send).not.toHaveBeenCalled();
+      expect(mocks.notifyFailure).not.toHaveBeenCalled();
+      expect(mocks.findMessage).not.toHaveBeenCalled();
+      // Claim released, attempt increment undone; updatedAt keeps the sweep away until the slot.
+      expect(mocks.updateDelivery).toHaveBeenCalledWith({
+        where: { id: "del_1" },
+        data: { status: "PENDING", attempts: { decrement: 1 }, updatedAt: new Date(now + 90_000) },
+      });
+      expect(mocks.queueInsert).toHaveBeenCalledWith("delivery", [
+        {
+          data: { deliveryId: "del_1", trace: ["pub_1"], slot: now + 90_000 },
+          startAfter: new Date(now + 90_000),
+          group: { id: "ch_1" },
+        },
+      ]);
+    });
+
+    it("sends without reserving again when the job comes back for its slot", async () => {
+      const { handleDelivery } = await import("@/worker/deliver");
+      await handleDelivery({ deliveryId: "del_1", slot: now - 5_000 });
+
+      expect(mocks.reserveSlot).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("reserves a new slot when the job is long overdue", async () => {
+      mocks.reserveSlot.mockResolvedValue(now + 1_000);
+
+      const { handleDelivery } = await import("@/worker/deliver");
+      await handleDelivery({ deliveryId: "del_1", slot: now - 600_000 });
+
+      expect(mocks.reserveSlot).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("fails visibly when no slot is free within the retry window", async () => {
+      mocks.reserveSlot.mockResolvedValue(null);
+
+      const { handleDelivery } = await import("@/worker/deliver");
+      await handleDelivery({ deliveryId: "del_1" });
+
+      expect(send).not.toHaveBeenCalled();
+      expect(mocks.queueInsert).not.toHaveBeenCalled();
+      expect(mocks.updateDelivery).toHaveBeenCalledWith({
+        where: { id: "del_1" },
+        data: { status: "FAILED", attempts: 5, lastError: expect.stringContaining("rate limit") },
+      });
+      expect(mocks.notifyFailure).toHaveBeenCalledTimes(1);
+    });
+
+    it("throttles Google Chat to one send per second per channel", async () => {
+      mocks.findDelivery.mockResolvedValue(
+        makeDelivery({ channel: { ...makeDelivery().channel, type: "google-chat" } })
+      );
+
+      const { handleDelivery } = await import("@/worker/deliver");
+      await handleDelivery({ deliveryId: "del_1" });
+
+      expect(mocks.reserveSlot).toHaveBeenCalledWith("channel-slot:ch_1", 1, 1000, expect.any(Number));
+    });
   });
 
-  it("throttles Google Chat to one send per second per channel", async () => {
-    mocks.findDelivery.mockResolvedValue(
-      makeDelivery({ channel: { ...makeDelivery().channel, type: "google-chat" } })
-    );
-    const { RateLimitError } = await import("@/lib/rate-limit");
-    mocks.enforceRateLimit.mockRejectedValue(new RateLimitError(400));
+  describe("429 from the target", () => {
+    const now = new Date("2026-04-08T12:00:00Z").getTime();
+    const rateLimited = (retryAfterMs?: number) =>
+      Object.assign(new Error("ntfy error 429: slow down"), { status: 429, retryAfterMs });
 
-    const { handleDelivery } = await import("@/worker/deliver");
-    await handleDelivery({ deliveryId: "del_1" });
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+      mocks.findDelivery.mockResolvedValue(makeDelivery());
+      mocks.updateDelivery.mockResolvedValue({ attempts: 5, updatedAt: failedAt });
+    });
+    afterEach(() => vi.useRealTimers());
 
-    expect(mocks.enforceRateLimit).toHaveBeenCalledWith("channel-send:ch_1", 1, 1000);
-    expect(mocks.queueInsert).toHaveBeenCalledWith("delivery", [
-      { data: { deliveryId: "del_1", trace: undefined }, startAfter: 1 },
-    ]);
+    async function run(err: Error, data: object = {}, handler: object = {}) {
+      const send = vi.fn().mockRejectedValue(err);
+      mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send, ...handler });
+      const { handleDelivery } = await import("@/worker/deliver");
+      await handleDelivery({ deliveryId: "del_1", trace: ["pub_1"], ...data });
+    }
+
+    it.each([
+      ["waits as long as the target asks", 40_000, 0, 40_000],
+      ["waits 30 s without Retry-After", undefined, 0, 30_000],
+      ["backs off when a short Retry-After keeps failing", 1_000, 5, 32_000],
+      ["backs off by at most 15 minutes", undefined, 40, 900_000],
+    ])("%s, without using up an attempt", async (_name, retryAfterMs, count, delayMs) => {
+      await run(rateLimited(retryAfterMs), { rateLimited: count });
+
+      expect(mocks.updateDelivery).toHaveBeenCalledTimes(1);
+      expect(mocks.updateDelivery).toHaveBeenCalledWith({
+        where: { id: "del_1" },
+        data: {
+          status: "PENDING",
+          attempts: { decrement: 1 },
+          updatedAt: new Date(now + delayMs),
+          lastError: "ntfy error 429: slow down",
+        },
+      });
+      expect(mocks.queueInsert).toHaveBeenCalledWith("delivery", [
+        {
+          data: { deliveryId: "del_1", trace: ["pub_1"], rateLimited: count + 1 },
+          startAfter: new Date(now + delayMs),
+          group: { id: "ch_1" },
+        },
+      ]);
+      expect(mocks.notifyFailure).not.toHaveBeenCalled();
+    });
+
+    it.each([24 * 3_600_000, Infinity])("fails visibly when the wait (%s ms) ends after the retry window", async (ms) => {
+      await run(rateLimited(ms));
+
+      expect(mocks.queueInsert).not.toHaveBeenCalled();
+      expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
+        where: { id: "del_1" },
+        data: { status: "FAILED", attempts: 5, lastError: expect.stringMatching(/slow down.*24 hour/) },
+      });
+      expect(mocks.notifyFailure).toHaveBeenCalledTimes(1);
+    });
+
+    it("is not retried on an at-most-once channel", async () => {
+      await run(rateLimited(1_000), {}, { atMostOnce: true });
+
+      expect(mocks.queueInsert).not.toHaveBeenCalled();
+      expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
+        where: { id: "del_1" },
+        data: { status: "FAILED", lastError: "ntfy error 429: slow down" },
+      });
+    });
   });
 
   it("skips the delivery when the claim finds no eligible row", async () => {
@@ -300,6 +409,7 @@ describe("handleDelivery", () => {
       data: {
         status: "DELIVERED",
         deliveredAt: expect.any(Date),
+        lastError: null,
       },
     });
   });
@@ -371,16 +481,14 @@ describe("handleDelivery", () => {
 
     mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 4 }));
     mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 5 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 5, updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
     await expect(
       handleDelivery({ deliveryId: "del_1" })
     ).resolves.toBeUndefined();
 
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
   });
 
   it("does not retry permanent channel errors and notifies immediately", async () => {
@@ -390,7 +498,7 @@ describe("handleDelivery", () => {
 
     mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 0 }));
     mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 1 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 1, updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
 
@@ -399,9 +507,7 @@ describe("handleDelivery", () => {
     ).resolves.toBeUndefined();
 
     expect(send).toHaveBeenCalledTimes(1);
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
     expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
       where: { id: "del_1" },
       data: {
@@ -424,7 +530,7 @@ describe("handleDelivery", () => {
       })
     );
     mocks.getChannel.mockReturnValue({ configSchema, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 1 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 1, updatedAt: failedAt });
 
     const { handleDelivery } = await import("@/worker/deliver");
 
@@ -434,9 +540,7 @@ describe("handleDelivery", () => {
 
     // parse fails before send, no retry (resolves, not rejects), and notifies
     expect(send).not.toHaveBeenCalled();
-    expect(mocks.notifyFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "del_1" })
-    );
+    expect(mocks.notifyFailure).toHaveBeenCalledWith("ch_1", failedAt);
     expect(mocks.updateDelivery).toHaveBeenLastCalledWith({
       where: { id: "del_1" },
       data: {
@@ -472,7 +576,7 @@ describe("handleDelivery", () => {
     const send = vi.fn().mockRejectedValueOnce(bug);
     mocks.findDelivery.mockResolvedValue(makeDelivery({ attempts: 4 }));
     mocks.getChannel.mockReturnValue({ configSchema: { parse: (c: unknown) => c }, send });
-    mocks.updateDelivery.mockResolvedValue({ attempts: 5 });
+    mocks.updateDelivery.mockResolvedValue({ attempts: 5, updatedAt: failedAt });
     vi.mocked(logger.error).mockClear();
     vi.mocked(logger.info).mockClear();
 
