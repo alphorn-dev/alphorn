@@ -4,6 +4,8 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-25
+
 ### Before you upgrade
 
 Nothing needs to be reconfigured to start this version, but a few things behave differently. Check these first; details are in the sections below.

@@ -1,6 +1,6 @@
 services:
   alphorn:
-    image: ghcr.io/alphorn-dev/alphorn:2.0.0
+    image: ghcr.io/alphorn-dev/alphorn:2.1.0
     restart: unless-stopped
     expose:
       - "3000"
