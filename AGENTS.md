@@ -20,7 +20,7 @@ Use `pnpm`, never npm or yarn. Its version is pinned in `packageManager` and in 
 - `pnpm dev` - web on :3000 with the worker embedded (`MODE=all`). `pnpm dev:worker` and `pnpm sse-server` run those standalone.
 - `pnpm db:migrate --name <change>` - every schema change is a migration. `pnpm db:deploy` only applies them; the Docker entrypoint runs it on every start. Never run `pnpm db:push` against shared or production databases. There is no seed.
 - `pnpm dlx shadcn@latest add <component>` - add a UI component to `src/components/ui/`.
-- `pnpm reset-2fa` - clear a locked-out user's second factor. `pnpm release X.Y.Z` - cut a release: commits, tags and pushes. Read `RELEASING.md` first.
+- `pnpm reset-2fa` - clear a locked-out user's second factor. `pnpm release` - cut a release: writes the notes, commits, tags and pushes (`--dry` only prints). Read `RELEASING.md` first.
 
 ## Design Principles
 

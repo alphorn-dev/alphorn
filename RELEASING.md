@@ -11,24 +11,26 @@ One release target: the Docker image `ghcr.io/alphorn-dev/alphorn` (mirrored to 
 ## Release
 
 ```sh
-pnpm release X.Y.Z          # scripts/release.sh
+pnpm release --dry          # only print version and notes
+pnpm release                # scripts/release.sh; pnpm release X.Y.Z sets the version
 ```
 
-The script:
+Needs `gh` and `claude`, both logged in. Without a version it takes the next minor with `### Added` entries, else the next patch. The script:
 
-1. refuses unless on `main`, clean, in sync with `origin/main`, and `vX.Y.Z` is new;
-2. pins the image version in every deploy template: `render.yaml`, `deploy/dokploy/alphorn/docker-compose.yml`, `deploy/dokploy/alphorn/meta.json`, `deploy/coolify/alphorn.yaml` (when a template is added, add it to `image_files` in the script and here);
-3. moves the `Unreleased` entries under `## [X.Y.Z] - <date>`;
-4. shows the diff and asks `Commit, tag vX.Y.Z and push to origin? [y/N]` (anything else reverts);
-5. commits `chore: release vX.Y.Z`, creates the annotated tag and pushes `main` and the tag atomically.
+1. refuses unless on `main`, clean, in sync with `origin/main`, `vX.Y.Z` is new and CI is green for that commit;
+2. writes the release notes: `### Before you upgrade` word for word, a summary of the other entries by Claude (only the changelog section is sent), the full entries folded below;
+3. pins the image version in every deploy template: `render.yaml`, `deploy/dokploy/alphorn/docker-compose.yml`, `deploy/dokploy/alphorn/meta.json`, `deploy/coolify/alphorn.yaml` (when a template is added, add it to `image_files` in the script and here);
+4. moves the `Unreleased` entries under `## [X.Y.Z] - <date>`;
+5. shows notes and diff and asks `Commit, tag vX.Y.Z and push to origin? [y/N]` (anything else reverts);
+6. commits `chore: release vX.Y.Z` with the notes in `.github/release-notes.md`, creates the annotated tag and pushes `main` and the tag atomically.
 
-The prompt reads stdin, so a coding agent confirms with the user first and then runs `printf 'y\n' | pnpm release X.Y.Z`.
+The prompt reads stdin, so a coding agent confirms with the user first and then runs `printf 'y\n' | pnpm release`.
 
 ## What the tag triggers (`docker.yml`)
 
 - CI (`ci.yml`) again, then the image for linux/amd64 + linux/arm64 with tags `X.Y.Z`, `X.Y`, `latest`, `sha-...` (`APP_VERSION` build arg = `X.Y.Z`).
 - Docker Hub description synced from `README.md` (only with `DOCKERHUB_IMAGE`).
-- GitHub release: body = the `## [X.Y.Z]` section of `CHANGELOG.md`, plus GitHub's generated PR list.
+- GitHub release: body = `.github/release-notes.md`, plus GitHub's generated PR list.
 
 Watch it: `gh run list --workflow docker.yml --limit 3`, then `gh run watch <id> --exit-status`.
 
@@ -45,5 +47,5 @@ Watch it: `gh run list --workflow docker.yml --limit 3`, then `gh run watch <id>
 
 ## Don't
 
-- Don't tag by hand or edit the pinned versions by hand: the script keeps tag, templates and changelog in step.
+- Don't tag by hand or edit the pinned versions by hand: the script keeps tag, templates, changelog and release notes in step.
 - Don't move or delete a pushed tag; release a new patch instead.
