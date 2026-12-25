@@ -1,3 +1,4 @@
+import "./load-env";
 import { afterAll, beforeAll, beforeEach } from "vitest";
 
 // Real channel handlers register themselves as a side-effect on import, so

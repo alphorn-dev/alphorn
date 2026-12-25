@@ -1,3 +1,4 @@
+import "./load-env";
 import { readdirSync } from "node:fs";
 import { Client } from "pg";
 import { assertTestDatabase } from "./test-database";

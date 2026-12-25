@@ -5,7 +5,7 @@
 export function assertTestDatabase(): { url: string; name: string; host: string } {
   const url = process.env.DATABASE_URL ?? "";
   if (!url) {
-    throw new Error("DATABASE_URL must be set for integration tests (the .env file is not read)");
+    throw new Error("DATABASE_URL must be set for integration tests, in .env.test or the environment (the .env file is not read)");
   }
   let parsed: URL;
   try {
