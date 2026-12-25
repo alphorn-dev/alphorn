@@ -52,7 +52,7 @@
     "@paddle/paddle-node-sdk": "^3.13.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
-    "@pulseward/security": "^0.6.2",
+    "@pulseward/security": "^0.6.3",
     "@sentry/nextjs": "^11.29.0",
     "@sentry/node": "^11.29.0",
     "@tanstack/react-table": "^9.3.7",
