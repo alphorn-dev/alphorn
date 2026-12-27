@@ -4,6 +4,8 @@ All notable user-facing changes to Alphorn are documented here. The format follo
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-27
+
 ### Added
 
 - **Coolify is recognized**: notifications from Coolify's webhook channel now name the affected server, application, database or task and include the details, for example `coolify-main: High disk usage detected (81%)` instead of only "High disk usage detected". This applies to webhooks with the `Auto-detect` message format.
