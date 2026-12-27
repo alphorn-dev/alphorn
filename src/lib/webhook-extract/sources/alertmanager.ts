@@ -35,13 +35,23 @@ function alertmanager(body: Body): AutoResult {
   const status = str(body, "status");
   const alerts = list(body, "alerts");
   const name = str(body, "commonLabels.alertname") || "Alert";
-  const alertLines = alerts.slice(0, MAX_LIST_ITEMS).map((a) => {
+  // A group that is still firing also lists the alerts that already resolved: those go last.
+  const firing = alerts.filter((a) => str(a, "status") !== "resolved");
+  const resolved = alerts.filter((a) => str(a, "status") === "resolved");
+  const alertLines = [...firing, ...resolved].slice(0, MAX_LIST_ITEMS).map((a) => {
     const summary = str(a, "annotations.summary") || str(a, "labels.alertname");
     const description = str(a, "annotations.description");
-    return `- ${summary}${description ? `: ${description}` : ""}`;
+    const text = `${summary}${description ? `: ${description}` : ""}`;
+    // Many rules don't name the affected target in their annotations.
+    const target = ["instance", "namespace", "pod"]
+      .map((label) => str(a, `labels.${label}`))
+      .filter((value) => value && !text.includes(value))
+      .join(", ");
+    const prefix = status !== "resolved" && str(a, "status") === "resolved" ? "Resolved: " : "";
+    return `- ${prefix}${text}${target ? ` (${target})` : ""}`;
   });
   return {
-    title: `[${status.toUpperCase()}:${alerts.length}] ${name}`,
+    title: `[${status.toUpperCase()}:${status === "resolved" ? alerts.length : firing.length}] ${name}`,
     message: lines(
       str(body, "commonAnnotations.summary"),
       ...alertLines,

@@ -104,4 +104,13 @@ describe("azureMonitorSource", () => {
     expect(result.title).toBe("[Fired] Azure Monitor alert");
     expect(result.priority).toBeNull();
   });
+
+  it("shows the measured value and the threshold", () => {
+    const body = alert({ description: "" });
+    const allOf = [{ metricName: "Percentage CPU", operator: "GreaterThan", threshold: "80", metricValue: 91.2 }];
+    const withValue = { ...body, data: { ...body.data, alertContext: { condition: { allOf } } } };
+    expect(azureMonitorSource.extract(withValue, {}).message).toBe(
+      "Percentage CPU: 91.2 (threshold: 80)\nResource: vm-web-01\nService: Platform"
+    );
+  });
 });

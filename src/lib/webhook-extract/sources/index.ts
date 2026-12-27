@@ -13,6 +13,7 @@ import { circleciSource } from "./circleci";
 import { claudePlatformSource } from "./claude-platform";
 import { cloudflareSource } from "./cloudflare";
 import { coinbaseCdpSource } from "./coinbase-cdp";
+import { coolifySource } from "./coolify";
 import { cursorAgentsSource } from "./cursor-agents";
 import { datadogSource } from "./datadog";
 import { dockerHubSource } from "./docker-hub";
@@ -92,6 +93,7 @@ export const SOURCES: AutoSource[] = [
   statuspageSource,
   opsgenieSource,
   uptimeKumaSource,
+  coolifySource,
   dockerHubSource,
   arrSource,
   overseerrSource,

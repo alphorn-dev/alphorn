@@ -16,4 +16,22 @@ describe("alertmanager groups with mixed severities", () => {
   it("keeps a resolved group at priority 2", () => {
     expect(alertmanagerSource.extract(group([alert("critical", "resolved")], "resolved"), {}).priority).toBe(2);
   });
+
+  it("names the affected instance and counts only firing alerts", () => {
+    const disk = (instance: string, status: string, summary = "Disk almost full") => ({
+      status,
+      labels: { alertname: "Disk", severity: "critical", instance },
+      annotations: { summary },
+    });
+    const body = group([disk("web-2:9100", "resolved"), disk("web-1:9100", "firing"), disk("db-1", "firing", "Disk full on db-1")]);
+    expect(alertmanagerSource.extract(body, {})).toMatchObject({
+      title: "[FIRING:2] Disk",
+      message: "- Disk almost full (web-1:9100)\n- Disk full on db-1\n- Resolved: Disk almost full (web-2:9100)",
+    });
+  });
+
+  it("names namespace and pod", () => {
+    const labels = { alertname: "CrashLoop", namespace: "shop", pod: "api-0" };
+    expect(alertmanagerSource.extract(group([{ status: "firing", labels }]), {}).message).toBe("- CrashLoop (shop, api-0)");
+  });
 });

@@ -57,4 +57,25 @@ describe("stripeSource", () => {
     const body = { type: "charge.succeeded", data: { object: { amount, currency } } };
     expect(stripeSource.extract(body, {}).message).toBe(text);
   });
+
+  it("shows the refunded amount, not the charged one", () => {
+    const object = { id: "ch_1", amount: 10000, amount_refunded: 500, currency: "eur" };
+    expect(stripeSource.extract({ type: "charge.refunded", data: { object } }, {}).message).toBe(
+      "Refunded: €5.00 of €100.00\nch_1"
+    );
+  });
+
+  it.each([
+    ["charge.failed", { failure_message: "Your card was declined." }],
+    ["payment_intent.payment_failed", { last_payment_error: { message: "Your card was declined." } }],
+    ["refund.failed", { failure_reason: "Your card was declined." }],
+  ])("shows the reason for %s", (type, object) => {
+    expect(stripeSource.extract({ type, data: { object } }, {}).message).toBe("Reason: Your card was declined.");
+  });
+
+  it("marks test mode events", () => {
+    const body = { type: "charge.succeeded", data: { object: { id: "ch_1" } } };
+    expect(stripeSource.extract({ ...body, livemode: false }, {}).message).toBe("Test mode\nch_1");
+    expect(stripeSource.extract({ ...body, livemode: true }, {}).message).toBe("ch_1");
+  });
 });

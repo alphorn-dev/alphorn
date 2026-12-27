@@ -28,6 +28,7 @@ function order(body: Body, action: string, shop: string, topic: string): AutoRes
   const ref = str(body, "name");
   const amount = [str(body, "total_price"), str(body, "currency")].filter(Boolean).join(" ");
   const cancelled = action === "cancelled";
+  const reason = cancelled ? str(body, "cancel_reason") : "";
   const items = list(body, "line_items");
   const itemLines = items.slice(0, MAX_LIST_ITEMS).map((item) => {
     const qty = num(item, "quantity");
@@ -41,8 +42,9 @@ function order(body: Body, action: string, shop: string, topic: string): AutoRes
     title: `${lookup(ORDER_LABELS, action) ?? `Order ${action}`}${ref ? ` ${ref}` : ""}${amount ? `: ${amount}` : ""}`,
     message: lines(
       customer ? `Customer: ${customer}` : "",
-      cancelled ? `Reason: ${str(body, "cancel_reason")}` : "",
-      ...itemLines
+      reason ? `Reason: ${reason}` : "",
+      ...itemLines,
+      shop && `Shop: ${shop}`
     ),
     priority: cancelled ? 4 : null,
     tags: tags("shopify", topic, shop, str(body, "financial_status")),
@@ -58,7 +60,8 @@ function refund(body: Body, shop: string, topic: string): AutoResult {
     title: `Refund on order ${orderId ?? "?"}${amount ? `: ${amount}` : ""}`,
     message: lines(
       excerpt(str(body, "note")),
-      itemCount > 0 ? `${itemCount} item(s) refunded` : ""
+      itemCount > 0 ? `${itemCount} item(s) refunded` : "",
+      shop && `Shop: ${shop}`
     ),
     priority: 4,
     tags: tags("shopify", topic, shop),
@@ -77,7 +80,10 @@ function shopify(body: Body, headers: Record<string, string>): AutoResult {
   return {
     title: `Shopify: ${topic.replace("/", " ")}`,
     // Customers and others without a title: only the id, their other fields are contact data.
-    message: str(body, "title") || str(body, "name") || (id ? `ID: ${id}` : ""),
+    message: lines(
+      str(body, "title") || str(body, "name") || (id ? `ID: ${id}` : ""),
+      shop && `Shop: ${shop}`
+    ),
     priority: null,
     tags: tags("shopify", topic, shop),
   };

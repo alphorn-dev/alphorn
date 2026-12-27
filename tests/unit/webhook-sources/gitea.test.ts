@@ -272,4 +272,24 @@ describe("gitea source", () => {
     expect(result.title).toBe("PR opened");
     expect(() => giteaSource.extract({ pull_request: null }, giteaHeaders("issue_comment"))).not.toThrow();
   });
+
+  it.each([
+    ["pull_request_approved", "reviewed", "approved"],
+    ["pull_request_rejected", "reviewed", "changes requested"],
+    ["pull_request_comment", "reviewed", "commented"],
+    ["pull_request_approved", "dismissed", "dismissed"],
+  ])("formats a review: %s %s", (event, action, verb) => {
+    const body = {
+      action,
+      number: 12,
+      pull_request: { title: "Add login page", html_url: "https://git.example.com/alice/demo/pulls/12" },
+      review: { type: event, content: "Nice" },
+      repository,
+      sender: bob,
+    };
+    expect(giteaSource.extract(body, giteaHeaders(event))).toMatchObject({
+      title: `[alice/demo] PR #12 review ${verb}: Add login page`,
+      message: "by bob\nNice\nhttps://git.example.com/alice/demo/pulls/12",
+    });
+  });
 });

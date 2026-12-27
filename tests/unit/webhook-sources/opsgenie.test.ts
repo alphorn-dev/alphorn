@@ -95,4 +95,12 @@ describe("opsgenie source", () => {
     expect(result.priority).toBeNull();
     expect(result.tags).toEqual(["opsgenie", "create"]);
   });
+
+  it("shows entity, source and note", () => {
+    const noted = { alertId: "a", message: "Disk full", username: "alice", entity: "web-1", source: "zabbix", note: "On it" };
+    const extract = (a: Record<string, unknown>) => opsgenieSource.extract({ ...base, action: "AddNote", alert: a }, {}).message;
+    expect(extract(noted)).toBe("On it\nEntity: web-1\nSource: zabbix\nBy: alice");
+    // Alerts created by hand carry the user as source.
+    expect(extract({ ...noted, source: "alice" })).toBe("On it\nEntity: web-1\nBy: alice");
+  });
 });

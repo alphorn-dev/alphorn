@@ -2,6 +2,9 @@
 // Docs: https://docs.aws.amazon.com/sns/latest/dg/http-notification-json.html
 //       https://docs.aws.amazon.com/sns/latest/dg/sns-message-and-json-formats.html
 import {
+  MAX_LIST_ITEMS,
+  resolvePath,
+  list,
   str,
   lines,
   tags,
@@ -26,6 +29,20 @@ function parseAlarm(message: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+// "CPUUtilization (InstanceId=i-0abc)". Metric math alarms nest the metric in Trigger.Metrics.
+function alarmMetric(alarm: unknown): string {
+  const trigger = str(alarm, "Trigger.MetricName")
+    ? resolvePath(alarm, "Trigger")
+    : list(alarm, "Trigger.Metrics")
+        .map((m) => resolvePath(m, "MetricStat.Metric"))
+        .find((m) => str(m, "MetricName"));
+  const dimensions = list(trigger, "Dimensions")
+    .slice(0, MAX_LIST_ITEMS)
+    .map((d) => `${str(d, "name")}=${str(d, "value")}`)
+    .join(", ");
+  return `${str(trigger, "MetricName")}${dimensions ? ` (${dimensions})` : ""}`;
 }
 
 const ALARM_PRIORITY: Record<string, number> = { ALARM: 4, OK: 2 };
@@ -58,10 +75,13 @@ function awsSns(body: Body): AutoResult {
     const state = str(alarm, "NewStateValue");
     if (alarmName && state) {
       const region = str(alarm, "Region");
+      const metric = alarmMetric(alarm);
       return {
         title: `${alarmName} is ${state}`,
         message: lines(
+          excerpt(str(alarm, "AlarmDescription")),
           excerpt(str(alarm, "NewStateReason")),
+          metric ? `Metric: ${metric}` : "",
           region ? `Region: ${region}` : ""
         ),
         priority: lookup(ALARM_PRIORITY, state) ?? null,

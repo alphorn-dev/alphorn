@@ -27,7 +27,7 @@ describe("shopifySource", () => {
     const result = shopifySource.extract(order, headers("orders/create"));
     expect(result).toEqual({
       title: "New order #1001: 49.90 EUR",
-      message: "Customer: Alice\n- 2 x Coffee beans\n- 1 x Filter",
+      message: "Customer: Alice\n- 2 x Coffee beans\n- 1 x Filter\nShop: example.myshopify.com",
       priority: null,
       tags: ["shopify", "orders/create", "example.myshopify.com", "paid"],
     });
@@ -47,7 +47,7 @@ describe("shopifySource", () => {
       headers("orders/cancelled")
     );
     expect(result.title).toBe("Order cancelled #1001: 49.90 EUR");
-    expect(result.message).toBe("Customer: Alice\nReason: customer\n- 2 x Coffee beans\n- 1 x Filter");
+    expect(result.message).toBe("Customer: Alice\nReason: customer\n- 2 x Coffee beans\n- 1 x Filter\nShop: example.myshopify.com");
     expect(result.priority).toBe(4);
   });
 
@@ -64,7 +64,7 @@ describe("shopifySource", () => {
     );
     expect(result).toEqual({
       title: "Refund on order 450789469: 20.00 EUR",
-      message: "Damaged in transit\n1 item(s) refunded",
+      message: "Damaged in transit\n1 item(s) refunded\nShop: example.myshopify.com",
       priority: 4,
       tags: ["shopify", "refunds/create", "example.myshopify.com"],
     });
@@ -74,7 +74,7 @@ describe("shopifySource", () => {
     const result = shopifySource.extract({ id: 1, title: "Classic Tee" }, headers("products/update"));
     expect(result).toEqual({
       title: "Shopify: products update",
-      message: "Classic Tee",
+      message: "Classic Tee\nShop: example.myshopify.com",
       priority: null,
       tags: ["shopify", "products/update", "example.myshopify.com"],
     });
@@ -105,6 +105,11 @@ describe("shopifySource", () => {
   it("shows only the id of a customer", () => {
     const gid = "gid://shopify/Customer/706405506930370084";
     const customer = { id: 1, admin_graphql_api_id: gid, first_name: "Alice", email: "alice@example.com" };
-    expect(shopifySource.extract(customer, headers("customers/create")).message).toBe(`ID: ${gid}`);
+    expect(shopifySource.extract(customer, headers("customers/create")).message).toBe(`ID: ${gid}\nShop: example.myshopify.com`);
+  });
+
+  it("leaves the reason out when a cancelled order has none", () => {
+    const result = shopifySource.extract({ name: "#1", cancel_reason: null }, headers("orders/cancelled"));
+    expect(result.message).toBe("Shop: example.myshopify.com");
   });
 });

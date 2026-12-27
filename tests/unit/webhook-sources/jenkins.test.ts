@@ -116,4 +116,9 @@ describe("jenkinsSource", () => {
       message: "culprits alice",
     });
   });
+
+  it("names the project of a multibranch or folder job", () => {
+    const body = { ...build(7, "COMPLETED", { status: "FAILURE" }), name: "main", url: "job/My%20Team/job/shop/job/main/" };
+    expect(jenkinsSource.extract(body, {}).title).toBe("My Team/shop/main #7 FAILURE");
+  });
 });

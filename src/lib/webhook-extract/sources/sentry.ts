@@ -58,11 +58,15 @@ function sentry(resource: string, body: Body): AutoResult {
   const item = resolvePath(body, "data.issue") ?? resolvePath(body, "data.event");
   const level = str(item, "level");
   const rule = str(body, "data.triggered_rule");
+  // Events carry only a numeric project id; their API url has the slug.
+  const project =
+    str(item, "project.slug") || str(item, "url").match(/\/projects\/[^/]+\/([^/]+)\/events\//)?.[1] || "";
+  const prefix = project ? `[${project}] ` : "";
   const title = str(item, "title") || `${resource} ${action}`;
   return {
     ...base,
     tags: tags("sentry", resource, level),
-    title: rule ? `${rule}: ${title}` : resource === "issue" ? `Issue ${action}: ${title}` : title,
+    title: `${prefix}${rule ? `${rule}: ` : resource === "issue" ? `Issue ${action}: ` : ""}${title}`,
     message: lines(
       str(item, "culprit"),
       str(item, "web_url") || str(item, "permalink") || str(item, "url")

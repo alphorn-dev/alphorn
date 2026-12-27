@@ -30,4 +30,13 @@ describe("sentrySource", () => {
     expect(result).toMatchObject({ title: "Integration installed: hooks", message: "Organization: test-org\nBy colleen" });
     expect(JSON.stringify(result)).not.toContain("grant123");
   });
+
+  it("names the project of an issue and of an issue alert", () => {
+    const issue = { title: "TypeError", level: "error", project: { id: "1", name: "Shop Web", slug: "shop-web" } };
+    expect(extract("issue", { action: "created", data: { issue } }).title).toBe("[shop-web] Issue created: TypeError");
+    const event = { title: "TypeError", project: 1, url: "https://sentry.io/api/0/projects/test-org/front-end/events/e48/" };
+    expect(extract("event_alert", { action: "triggered", data: { event, triggered_rule: "Prod" } }).title).toBe(
+      "[front-end] Prod: TypeError"
+    );
+  });
 });

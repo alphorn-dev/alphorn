@@ -117,4 +117,17 @@ describe("pagerdutySource", () => {
     expect(() => pagerdutySource.extract(body, {})).not.toThrow();
     expect(pagerdutySource.extract(body, {}).title).toBe("Incident triggered");
   });
+
+  // Notes and status updates nest the incident: https://docs.pagerduty.com/developer/webhooks-overview
+  it.each([
+    ["incident.annotated", "annotated", { type: "incident_note", content: "Restarted the DB" }],
+    ["incident.status_update_published", "status update published", { type: "incident_status_update", message: "Restarted the DB" }],
+  ])("shows incident, text and link for %s", (event_type, action, data) => {
+    const incident = { summary: "DB down", html_url: "https://example.com/incidents/1" };
+    const body = { event: { event_type, resource_type: "incident", agent: { summary: "alice" }, data: { ...data, incident } } };
+    expect(pagerdutySource.extract(body, {})).toMatchObject({
+      title: `Incident ${action}: DB down`,
+      message: "Restarted the DB\nBy: alice\nhttps://example.com/incidents/1",
+    });
+  });
 });

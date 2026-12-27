@@ -284,7 +284,7 @@ describe("known source without detail text", () => {
   const extract = (body: Record<string, unknown>, headers: Record<string, string>, source: string | null = null) =>
     extractFromPayload({ body, headers, mode: "auto", source, templates });
   const customer = { id: 1, email: "alice@example.com", phone: "+15555550100", default_address: { city: "Springfield" } };
-  const shopifyHeaders = { "x-shopify-topic": "customers/create", "x-shopify-shop-domain": "example.myshopify.com" };
+  const shopifyHeaders = { "x-shopify-topic": "customers/create" };
   const row = { type: "INSERT", schema: "public", table: "leads", record: { email: "alice@example.com" }, old_record: null };
 
   it.each([

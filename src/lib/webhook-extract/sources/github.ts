@@ -163,6 +163,33 @@ function github(event: string, body: Body): AutoResult {
       );
     }
 
+    case "status": {
+      const state = str(body, "state");
+      const sha = str(body, "sha").slice(0, 7);
+      return result(
+        `Status "${str(body, "context")}" ${state || "updated"}`,
+        lines(
+          str(body, "description"),
+          sha && `Commit ${sha} ${str(body, "commit.commit.message").split("\n")[0]}`.trim(),
+          str(body, "target_url")
+        ),
+        state === "failure" || state === "error" ? 4 : null
+      );
+    }
+
+    case "workflow_job": {
+      const job = body.workflow_job;
+      const conclusion = str(job, "conclusion");
+      const state = conclusion || str(job, "status") || action;
+      const branch = str(job, "head_branch");
+      const workflow = str(job, "workflow_name");
+      return result(
+        `Job "${str(job, "name")}" ${state.replace(/_/g, " ")}${branch ? ` on ${branch}` : ""}`,
+        lines(workflow && `Workflow: ${workflow}`, str(job, "html_url")),
+        ["failure", "timed_out"].includes(conclusion) ? 4 : null
+      );
+    }
+
     case "secret_scanning_alert": {
       const type = str(body, "alert.secret_type_display_name") || str(body, "alert.secret_type");
       const what =

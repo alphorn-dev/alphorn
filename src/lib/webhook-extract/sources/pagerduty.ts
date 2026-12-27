@@ -1,5 +1,6 @@
 // PagerDuty V3 webhooks: https://docs.pagerduty.com/developer/webhooks-overview
 import {
+  excerpt,
   str,
   num,
   list,
@@ -28,7 +29,11 @@ function pagerduty(body: Body): AutoResult {
   const eventType = str(body, "event.event_type");
   const parts = eventType.split(".");
   const action = parts.slice(1).join(" ").replace(/_/g, " ");
-  const title = str(body, "event.data.title") || str(body, "event.data.name");
+  const title =
+    str(body, "event.data.title") ||
+    str(body, "event.data.name") ||
+    // Notes, status updates and responder events nest the incident.
+    str(body, "event.data.incident.summary");
   const service = str(body, "event.data.service.summary");
   const status = str(body, "event.data.status");
   const urgency = str(body, "event.data.urgency");
@@ -40,12 +45,13 @@ function pagerduty(body: Body): AutoResult {
     .filter(Boolean);
 
   const message = lines(
+    excerpt(str(body, "event.data.content") || str(body, "event.data.message")),
     field("Service", service),
     field("Priority", priority),
     field("Urgency", urgency),
     field("Assignees", assignees.join(", ")),
     field("By", actor),
-    str(body, "event.data.html_url")
+    str(body, "event.data.html_url") || str(body, "event.data.incident.html_url")
   );
   const tagList = tags("pagerduty", eventType, status, service.toLowerCase());
 

@@ -40,11 +40,18 @@ function opsgenie(body: Body): AutoResult {
     .slice(0, MAX_LIST_ITEMS)
     .map((t) => t.toLowerCase());
 
+  const username = str(body, "alert.username");
+  const entity = str(body, "alert.entity");
+  const source = str(body, "alert.source");
+
   return {
     title: `${priority ? `[${priority}] ` : ""}Alert ${state}: ${message || alertId || "unknown alert"}`,
     message: lines(
+      excerpt(str(body, "alert.note")),
+      entity ? `Entity: ${entity}` : "",
+      source && source !== username ? `Source: ${source}` : "",
       priority ? `Priority: ${priority}` : "",
-      str(body, "alert.username") ? `By: ${str(body, "alert.username")}` : "",
+      username ? `By: ${username}` : "",
       str(body, "alert.alias") ? `Alias: ${str(body, "alert.alias")}` : "",
       excerpt(str(body, "alert.description"))
     ),

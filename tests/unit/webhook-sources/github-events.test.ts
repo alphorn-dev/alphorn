@@ -100,3 +100,40 @@ describe("check_run", () => {
     expect(githubSource.extract(run(null), headers).title).toBe('[acme/api] Check "lint" in progress');
   });
 });
+
+describe("commit status and workflow job", () => {
+  it("shows a failed commit status", () => {
+    const body = {
+      state: "failure",
+      context: "ci/build",
+      description: "Tests failed",
+      target_url: "https://ci.example.com/1",
+      sha: "abc1234def5678",
+      commit: { commit: { message: "Fix login\n\nBody" } },
+    };
+    expect(run("status", body)).toMatchObject({
+      title: '[acme/shop] Status "ci/build" failure',
+      message: "Tests failed\nCommit abc1234 Fix login\nhttps://ci.example.com/1",
+      priority: 4,
+    });
+    expect(run("status", { ...body, state: "success" }).priority).toBeNull();
+  });
+
+  it("shows the result of a workflow job", () => {
+    const workflow_job = {
+      name: "test",
+      workflow_name: "CI",
+      status: "completed",
+      conclusion: "failure",
+      head_branch: "main",
+      html_url: "https://github.com/acme/shop/runs/1",
+    };
+    expect(run("workflow_job", { action: "completed", workflow_job })).toMatchObject({
+      title: '[acme/shop] Job "test" failure on main',
+      message: "Workflow: CI\nhttps://github.com/acme/shop/runs/1",
+      priority: 4,
+    });
+    const queued = run("workflow_job", { action: "queued", workflow_job: { ...workflow_job, status: "queued", conclusion: null } });
+    expect(queued).toMatchObject({ title: '[acme/shop] Job "test" queued on main', priority: null });
+  });
+});

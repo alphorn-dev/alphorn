@@ -15,6 +15,7 @@ export const SOURCE_OPTIONS = [
   { id: "cloudflare", name: "Cloudflare" },
   { id: "codex", name: "Codex" },
   { id: "coinbase-cdp", name: "Coinbase CDP" },
+  { id: "coolify", name: "Coolify" },
   { id: "cursor-agents", name: "Cursor Cloud Agents (Grok Build)" },
   { id: "datadog", name: "Datadog" },
   { id: "docker-hub", name: "Docker Hub" },

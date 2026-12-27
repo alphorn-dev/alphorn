@@ -19,6 +19,11 @@ const PHASES = new Set(["QUEUED", "STARTED", "COMPLETED", "FINALIZED"]);
 
 function jenkins(body: Body): AutoResult {
   const job = str(body, "name") || "Jenkins job";
+  // `name` is only the last part of a multibranch or folder job ("main"); the url has the parents.
+  const parents = [...str(body, "url").matchAll(/(?:^|\/)job\/([^/]+)/g)]
+    .slice(0, -1)
+    .map((m) => `${m[1].replaceAll("%20", " ")}/`)
+    .join("");
   const number = num(body, "build.number");
   const ref = number === null ? "" : ` #${number}`;
   const phase = str(body, "build.phase").toLowerCase();
@@ -31,7 +36,7 @@ function jenkins(body: Body): AutoResult {
     .slice(0, MAX_LIST_ITEMS);
 
   return {
-    title: `${job}${ref} ${status || phase || "notification"}`,
+    title: `${parents}${job}${ref} ${status || phase || "notification"}`,
     message: lines(
       branch ? `branch ${branch}` : "",
       commit ? `commit ${commit}` : "",

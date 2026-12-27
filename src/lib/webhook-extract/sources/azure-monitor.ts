@@ -3,6 +3,8 @@
 // Azure sends no identifying header, so detection uses the schemaId field.
 
 import {
+  MAX_LIST_ITEMS,
+  num,
   resolvePath,
   str,
   list,
@@ -33,10 +35,21 @@ function azureMonitor(body: Body): AutoResult {
   );
   const resource = (targetId ?? "").split("/").filter(Boolean).pop() ?? "";
 
+  const measured = list(body, "data.alertContext.condition.allOf")
+    .slice(0, MAX_LIST_ITEMS)
+    .map((c) => {
+      const value = num(c, "metricValue");
+      const threshold = str(c, "threshold") || String(num(c, "threshold") ?? "");
+      return value === null
+        ? ""
+        : `${str(c, "metricName") || "Value"}: ${value}${threshold ? ` (threshold: ${threshold})` : ""}`;
+    });
+
   return {
     title: `[${condition}] ${rule}`,
     message: lines(
       excerpt(str(body, `${essentials}.description`)),
+      ...measured,
       resource ? `Resource: ${resource}` : "",
       service ? `Service: ${service}` : ""
     ),

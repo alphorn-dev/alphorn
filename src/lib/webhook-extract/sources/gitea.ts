@@ -19,6 +19,13 @@ import {
 // native headers; the GitHub source is ordered first in ./index.ts.
 const EVENT_HEADERS = ["x-gitea-event", "x-forgejo-event", "x-gogs-event"];
 
+// Reviews arrive as one event per verdict; the action is "reviewed" or "dismissed".
+const REVIEWS: Record<string, string> = {
+  pull_request_approved: "approved",
+  pull_request_rejected: "changes requested",
+  pull_request_comment: "commented",
+};
+
 function eventOf(headers: Record<string, string>): string {
   for (const name of EVENT_HEADERS) {
     if (headers[name]) return headers[name];
@@ -101,6 +108,20 @@ function gitea(event: string, body: Body): AutoResult {
           `${words(sender, verb, `pull request${labelOf(number)}`)}${branches ? ` (${branches})` : ""}`,
           action === "opened" ? excerpt(str(pr, "body")) : "",
           str(pr, "html_url")
+        )
+      );
+    }
+
+    case "pull_request_approved":
+    case "pull_request_rejected":
+    case "pull_request_comment": {
+      const verb = action === "dismissed" ? "dismissed" : REVIEWS[event];
+      return result(
+        titled(words(`PR${labelOf(num(body, "number"))}`, "review", verb), str(body, "pull_request.title")),
+        lines(
+          sender ? `by ${sender}` : "",
+          excerpt(str(body, "review.content")),
+          str(body, "pull_request.html_url")
         )
       );
     }

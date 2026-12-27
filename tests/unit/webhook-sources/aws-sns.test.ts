@@ -116,7 +116,7 @@ describe("awsSnsSource", () => {
       const result = awsSnsSource.extract(alarmNotification("ALARM"), SNS_HEADERS);
       expect(result).toEqual({
         title: "api-5xx is ALARM",
-        message: "Threshold Crossed: 1 datapoint\nRegion: EU (Ireland)",
+        message: "5xx rate too high\nThreshold Crossed: 1 datapoint\nRegion: EU (Ireland)",
         priority: 4,
         tags: ["aws-sns", "notification", "cloudwatch-alarm", "alarm", "ops-alerts"],
       });
@@ -128,8 +128,23 @@ describe("awsSnsSource", () => {
         SNS_HEADERS
       );
       expect(result.title).toBe("api-5xx is OK");
-      expect(result.message).toBe("Threshold no longer crossed\nRegion: EU (Ireland)");
+      expect(result.message).toBe("5xx rate too high\nThreshold no longer crossed\nRegion: EU (Ireland)");
       expect(result.priority).toBe(2);
+    });
+
+    it.each([
+      { MetricName: "CPUUtilization", Dimensions: [{ value: "i-0abc", name: "InstanceId" }] },
+      // Metric math alarms nest the metric.
+      {
+        Metrics: [
+          { Id: "e1", Expression: "m1*1" },
+          { Id: "m1", MetricStat: { Metric: { MetricName: "CPUUtilization", Dimensions: [{ value: "i-0abc", name: "InstanceId" }] } } },
+        ],
+      },
+    ])("names the metric and the affected resource", (Trigger) => {
+      const Message = JSON.stringify({ AlarmName: "HighCPU", NewStateValue: "ALARM", NewStateReason: "Too high", Trigger });
+      const result = awsSnsSource.extract({ ...plainNotification, Message }, SNS_HEADERS);
+      expect(result.message).toBe("Too high\nMetric: CPUUtilization (InstanceId=i-0abc)");
     });
 
     it("formats INSUFFICIENT_DATA alarms with no priority", () => {

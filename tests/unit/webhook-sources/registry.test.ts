@@ -45,6 +45,7 @@ const CASES: Case[] = [
   ["statuspage", { meta: { unsubscribe: "https://example.com/u" }, page: { id: "abc123" }, incident: { name: "Outage", status: "investigating" } }],
   ["opsgenie", { action: "Create", alert: { alertId: "abc123", message: "Down" }, integrationName: "Webhook" }],
   ["uptime-kuma", { heartbeat: { status: 0 }, monitor: { name: "api" }, msg: "down" }],
+  ["coolify", { success: false, message: "High disk usage detected", event: "high_disk_usage", server_name: "main", disk_usage: 81, threshold: 80 }],
   ["docker-hub", { push_data: { tag: "latest" }, repository: { repo_name: "alice/api", repo_url: "https://hub.docker.com/r/alice/api" } }],
   ["arr", { eventType: "Grab", instanceName: "Sonarr", series: { title: "Show" } }],
   ["overseerr", { notification_type: "MEDIA_APPROVED", subject: "Movie", media: {} }],
