@@ -31,6 +31,7 @@ The prompt reads stdin, so a coding agent confirms with the user first and then 
 - CI (`ci.yml`) again, then the image for linux/amd64 + linux/arm64 with tags `X.Y.Z`, `X.Y`, `latest`, `sha-...` (`APP_VERSION` build arg = `X.Y.Z`).
 - Docker Hub description synced from `README.md` (only with `DOCKERHUB_IMAGE`).
 - GitHub release: body = `.github/release-notes.md`, plus GitHub's generated PR list.
+- Docs and website: stable versions start the Claude scheduled task that updates `docs.alphorn.dev` and `alphorn.dev` (needs the secret `CLAUDE_ROUTINE_TOKEN`; the task also runs weekly).
 
 Watch it: `gh run list --workflow docker.yml --limit 3`, then `gh run watch <id> --exit-status`.
 
