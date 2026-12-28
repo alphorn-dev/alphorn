@@ -100,3 +100,35 @@ jobs:
         with:
           body_path: .github/release-notes.md
           generate_release_notes: true
+
+  # Starts the Claude scheduled task that updates docs.alphorn.dev and
+  # alphorn.dev. It is a job here and not an `on: release` workflow, because
+  # releases created with GITHUB_TOKEN don't start other workflows.
+  update-docs-and-website:
+    needs: build-and-push
+    # Stable versions only: v1.2.3, not v1.2.3-rc.1.
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      # No retry: every accepted request starts another run. If this fails, the
+      # weekly run of the task catches up.
+      - name: Start the docs and website update
+        env:
+          CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$CLAUDE_ROUTINE_TOKEN" ]; then
+            echo "::error::The repository secret CLAUDE_ROUTINE_TOKEN is not set."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            -X POST "https://api.anthropic.com/v1/claude_code/routines/trig_011MqAUAoDS1K4LPdJRf5WbT/fire" \
+            -H "Authorization: Bearer $CLAUDE_ROUTINE_TOKEN" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+            -H "Content-Type: application/json" \
+            -d "{\"text\": \"Alphorn release $TAG was published.\"}" \
+            --output response.json || { cat response.json; exit 1; }
